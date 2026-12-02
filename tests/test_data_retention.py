@@ -3,7 +3,7 @@ import os
 import wave
 from datetime import timedelta
 from pathlib import Path
-from uuid import uuid5
+from uuid import uuid4, uuid5
 
 import pytest
 from sqlalchemy import func, select
@@ -36,6 +36,7 @@ from ats.models import (
     RuntimeLog,
     StorageDeletion,
     User,
+    WidgetCall,
     now,
 )
 from ats.retention import cleanup_tenant, delete_files, run_due
@@ -546,3 +547,55 @@ def test_cleanup_is_bounded_and_resumes_backlogs_without_tight_loop(stored, fact
     run_due(factory)
     with factory() as db:
         assert db.scalar(select(func.count()).select_from(RuntimeLog)) == 1
+
+
+def test_terminal_crm_failure_does_not_hold_expired_history_forever(stored, factory):
+    own = stored[0]
+    with factory.begin() as db:
+        db.add(
+            Outbox(
+                tenant_id=own["tenant"],
+                kind="crm",
+                status="dead",
+                last_error="crm_disabled",
+                dedupe_key="disabled-crm",
+                payload={"attempt_id": str(own["attempt"])},
+                available_at=now() - timedelta(days=60),
+            )
+        )
+    policy(factory, own["tenant"], recordings_days=30, call_history_days=30, service_data_days=30)
+    run_due(factory)
+    with factory() as db:
+        assert db.get(Attempt, own["attempt"]) is None
+        assert db.get(Recording, own["recording"]) is None
+        assert db.scalar(select(Outbox).where(Outbox.dedupe_key == "disabled-crm")) is None
+    assert not own["path"].exists()
+
+
+def test_finished_campaign_metadata_expires_only_after_its_history(stored, factory):
+    own = stored[0]
+    with factory.begin() as db:
+        call = WidgetCall(
+            tenant_id=own["tenant"],
+            campaign_id=own["campaign"],
+            client_request_id=uuid4(),
+            request_hash="fixture",
+            mode="forward",
+            operator_token="fixture",
+            created_at=now() - timedelta(days=60),
+            expires_at=now() - timedelta(days=59),
+            crm_context={"contact_name": "Клиент", "phone": "+79990000100"},
+        )
+        db.add(call)
+        db.flush()
+        widget_id = call.id
+    policy(factory, own["tenant"], service_data_days=30)
+    run_due(factory)
+    with factory() as db:
+        assert db.get(Campaign, own["campaign"]) and db.get(WidgetCall, widget_id)
+    policy(factory, own["tenant"], service_data_days=30, call_history_days=30)
+    run_due(factory)
+    with factory() as db:
+        assert db.get(Campaign, own["campaign"]) is None
+        assert db.get(WidgetCall, widget_id) is None
+        assert db.get(Campaign, stored[1]["campaign"])

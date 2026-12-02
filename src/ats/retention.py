@@ -39,6 +39,7 @@ from ats.models import (
     RuntimeLog,
     StorageDeletion,
     Tenant,
+    WidgetCall,
     now,
 )
 
@@ -79,7 +80,7 @@ def unfinished_job(tenant_id, name, ident):
         select(Outbox.id)
         .where(
             Outbox.tenant_id == tenant_id,
-            Outbox.status != "done",
+            Outbox.status.not_in(["done", "dead"]),
             Outbox.payload[name].as_string() == cast(ident, String),
         )
         .exists()
@@ -470,7 +471,7 @@ def expire_service_data(db, tenant_id, cutoff):
             Outbox,
             tenant_id,
             Outbox.available_at < cutoff,
-            Outbox.status == "done",
+            Outbox.status.in_(["done", "dead"]),
             order=Outbox.available_at,
         )
     )
@@ -497,6 +498,59 @@ def expire_service_data(db, tenant_id, cutoff):
             delete(AmoSyncJob).where(AmoSyncJob.tenant_id == tenant_id, AmoSyncJob.id.in_(jobs))
         )
     counts.append(len(jobs))
+    campaigns = list(
+        db.scalars(
+            select(Campaign.id)
+            .where(
+                Campaign.tenant_id == tenant_id,
+                Campaign.status == "completed",
+                Campaign.created_at < cutoff,
+                ~unfinished_job(Campaign.tenant_id, "campaign_id", Campaign.id),
+                ~select(Attempt.id)
+                .join(
+                    CampaignItem,
+                    (CampaignItem.id == Attempt.item_id)
+                    & (CampaignItem.tenant_id == Attempt.tenant_id),
+                )
+                .where(
+                    Attempt.tenant_id == tenant_id,
+                    CampaignItem.campaign_id == Campaign.id,
+                )
+                .exists(),
+                ~select(CampaignItem.id)
+                .where(
+                    CampaignItem.tenant_id == tenant_id,
+                    CampaignItem.campaign_id == Campaign.id,
+                    CampaignItem.status.in_(["queued", "active"]),
+                )
+                .exists(),
+                ~select(WidgetCall.id)
+                .where(
+                    WidgetCall.tenant_id == tenant_id,
+                    WidgetCall.campaign_id == Campaign.id,
+                    WidgetCall.expires_at > now(),
+                )
+                .exists(),
+            )
+            .order_by(Campaign.created_at, Campaign.id)
+            .limit(BATCH_SIZE)
+        )
+    )
+    if campaigns:
+        db.execute(
+            delete(WidgetCall).where(
+                WidgetCall.tenant_id == tenant_id, WidgetCall.campaign_id.in_(campaigns)
+            )
+        )
+        db.execute(
+            delete(CampaignItem).where(
+                CampaignItem.tenant_id == tenant_id, CampaignItem.campaign_id.in_(campaigns)
+            )
+        )
+        db.execute(
+            delete(Campaign).where(Campaign.tenant_id == tenant_id, Campaign.id.in_(campaigns))
+        )
+    counts.append(len(campaigns))
     return sum(counts), max(counts) == BATCH_SIZE
 
 

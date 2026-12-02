@@ -3,11 +3,12 @@
   "base_revision": "6ec2309",
   "schema": "0019",
   "backend": {
-    "new_retention_tests": 24,
+    "new_retention_tests": 26,
     "retention_tests_result": "passed",
-    "full_run_passed": 430,
-    "updater_fixture_failure": "Fixture lacked the newly installed worker unit; extended fixture and reran the updater test successfully",
-    "updater_retest": "1 passed",
+    "full_run_passed": 454,
+    "full_run_failures": 0,
+    "full_run_seconds": 128.72,
+    "recording_and_retention_recheck_after_read_optimization": "42 passed",
     "warning": "Existing Starlette/httpx deprecation warning"
   },
   "frontend": {"test_files": 14, "tests": 86, "failures": 0, "production_build": "passed"},

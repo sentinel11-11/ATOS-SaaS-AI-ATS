@@ -63,6 +63,14 @@ def attach_recordings(factory):
         ).all()
     for candidate in calls:
         key = uuid5(candidate.id, "asterisk-recording").hex
+        source = Path(config.asterisk_recordings_dir) / f"{candidate.id}.wav"
+        if not source.is_file() or source.is_symlink():
+            continue
+        # Already collected calls are the common case. Keep their cheap read
+        # outside the tenant lock; only a new copy needs the serialized check.
+        with factory() as db:
+            if db.scalar(select(Recording.id).where(Recording.storage_key == key)):
+                continue
         with factory.begin() as db:
             # Cleanup takes this same lock before detaching/purging a call.
             # Re-read after locking; the initial list can already be stale.
@@ -79,7 +87,6 @@ def attach_recordings(factory):
                 continue
             if db.scalar(select(Recording.id).where(Recording.storage_key == key)):
                 continue
-            source = Path(config.asterisk_recordings_dir) / f"{call.id}.wav"
             if not source.is_file() or source.is_symlink():
                 continue
             stat = source.stat()
