@@ -18,6 +18,7 @@ from dotenv import dotenv_values
 SOURCE = Path(__file__).parents[1] / "deploy/asterisk/extensions-ats-beta-callback.conf"
 V1_SHA256 = "9185c0a06a6d639e0c8ba91e27025236067f61396e716e77d40f8179fb03e11a"
 V2_SHA256 = "0ee1d597fa3734943521fb7d60f6f5daef3a12df4594d5ca18e48ddc3ec8e9a1"
+V3_SHA256 = "d0ce3b6342e0937d53b0b9041bcac5103e08e252c0a92ffafa1a2ac67dea81e0"
 BLOCK_START = "; Mobile operator-first callback. The manager must press 1 before customer authorization."
 
 
@@ -55,6 +56,12 @@ def dialplan_bytes(original, block):
             and all(headers.count(name) == 1 for name in old_contexts)
             and hashlib.sha256(contents[start:].rstrip().encode()).hexdigest() in {V1_SHA256, V2_SHA256}):
             return contents[:start].encode() + block.encode() + b"\n"
+        v3_start = contents.find("; Operator-first callback. Customer dialing still requires authorization from ATOS.")
+        v3_contexts = old_contexts | {"ats-beta-callback-browser", "ats-beta-webrtc-deny"}
+        if (v3_start >= 0 and set(headers).intersection(required) == v3_contexts
+            and all(headers.count(name) == 1 for name in v3_contexts)
+            and hashlib.sha256(contents[v3_start:].rstrip().encode()).hexdigest() == V3_SHA256):
+            return contents[:v3_start].encode() + block.encode() + b"\n"
         raise InstallationError("Existing callback contexts differ; review them before replacement")
     return original.rstrip() + b"\n\n" + block.encode() + b"\n"
 

@@ -247,7 +247,7 @@ def test_journal_get_post_csv_and_excel_have_identical_filters(logged, history, 
         rows = sheet.findall("s:sheetData/s:row", NS)
         excel_ids = {row.find("s:c/s:is/s:t", NS).text for row in rows[1:]}
         assert excel_ids == ids
-        assert sheet.find("s:autoFilter", NS).get("ref") == f"A1:P{len(ids) + 1}"
+        assert sheet.find("s:autoFilter", NS).get("ref") == f"A1:U{len(ids) + 1}"
 
 
 def test_operator_answer_alone_never_counts_as_customer_answer(logged, history):

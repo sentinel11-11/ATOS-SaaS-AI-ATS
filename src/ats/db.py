@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ats.config import settings
 from ats.models import RuntimeLog
 
-SCHEMA_REVISION = "0017"
+SCHEMA_REVISION = "0018"
 
 
 @lru_cache

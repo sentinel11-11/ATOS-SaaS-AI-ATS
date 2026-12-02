@@ -1,6 +1,6 @@
 import React from 'react';
 
-export const initialCallFilters = { direction: '', result: '', operator_id: '', pool_number: '', number: '', recording_state: '' };
+export const initialCallFilters = { direction: '', result: '', operator_id: '', pool_number: '', number: '', recording_state: '', answer_type: '' };
 
 export function callFilterParams(filters) {
   const params = new URLSearchParams();
@@ -17,6 +17,7 @@ export default function CallFilterFields({ value, onChange, options = {}, record
   return <>
     <label className={label}>Направление<select aria-label="Направление" className={style} value={value.direction} onChange={set('direction')}><option value="">Все направления</option><option value="out">Исходящие</option><option value="in">Входящие</option><option value="missed">Пропущенные входящие</option><option value="internal">Внутренние</option></select></label>
     <label className={label}>Результат<select aria-label="Результат" className={style} value={value.result} onChange={set('result')}><option value="">Все результаты</option><option value="reached">Дозвон — ответ сети</option><option value="not_reached">Не дозвон</option><option value="unknown">Ожидание / неизвестно</option></select></label>
+    <label className={label}>Кто ответил (AMD)<select aria-label="Кто ответил (AMD)" className={style} value={value.answer_type || ''} onChange={set('answer_type')}><option value="">Все ответы</option><option value="robot">Вероятно робот</option><option value="human">Вероятно человек</option><option value="unknown">Не определено</option><option value="not_checked">Без проверки</option><option value="checking">Проверка выполняется</option></select></label>
     <label className={label}>Оператор<select aria-label="Оператор" className={style} value={value.operator_id} onChange={set('operator_id')}><option value="">Все операторы</option>{(options.operators || []).map((operator) => <option key={operator.id} value={operator.id}>{operator.name}</option>)}</select></label>
     <label className={label}>Номер из пула<select aria-label="Номер из пула" className={style} value={value.pool_number} onChange={set('pool_number')}><option value="">Все номера пула</option>{(options.numbers || []).map((item) => <option key={item.id} value={item.phone}>{item.phone}{item.label ? ` · ${item.label}` : ''}</option>)}</select></label>
     {customer && <label className={label}>Телефон клиента<input className={style} value={value.number} onChange={set('number')} placeholder="Номер или часть номера" /></label>}

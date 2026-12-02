@@ -593,6 +593,7 @@ class AMI:
             raw.close()
 
     def originate(self, attempt_id, phone, caller_id=None, media=False, operator_ext=""):
+        from ats.amd import variables as amd_variables
         from ats.schemas import phone_e164
 
         phone = phone_e164(phone)
@@ -629,12 +630,14 @@ class AMI:
                 ("Variable", f"__ATS_OPERATOR_EXT={operator_ext}"),
                 ("Variable", f"__ATS_TRUNK={trunk}"),
                 ("Variable", f"__ATS_TECH={tech}"),
+                *amd_variables(config),
             ],
             action_id=str(attempt_id),
         )
         return str(attempt_id)
 
     def originate_callback(self, attempt_id, operator_phone, customer_phone, caller_id, endpoint):
+        from ats.amd import variables as amd_variables
         from ats.schemas import phone_e164
 
         operator_phone, customer_phone = phone_e164(operator_phone), phone_e164(customer_phone)
@@ -662,10 +665,12 @@ class AMI:
             ("Variable", f"__ATS_TRUNK={endpoint}"),
             ("Variable", f"__ATS_CALLBACK_MAX_SECONDS={config.callback_max_seconds}"),
             ("Variable", f"__ATS_RECORD_CALLBACK={int(config.ami_record_calls)}"),
+            *amd_variables(config),
         ], action_id=str(attempt_id))
         return str(attempt_id)
 
     def originate_browser(self, attempt_id, operator_id, customer_phone, caller_id, endpoint, device, token):
+        from ats.amd import variables as amd_variables
         from ats.schemas import phone_e164
 
         customer_phone = phone_e164(customer_phone)
@@ -701,6 +706,7 @@ class AMI:
             ("Variable", f"__ATS_OPERATOR_CALL_TOKEN={token}"),
             ("Variable", f"__ATS_CALLBACK_MAX_SECONDS={self.config.callback_max_seconds}"),
             ("Variable", f"__ATS_RECORD_CALLBACK={int(self.config.ami_record_calls)}"),
+            *amd_variables(self.config),
         ], action_id=str(attempt_id))
         return str(attempt_id)
 

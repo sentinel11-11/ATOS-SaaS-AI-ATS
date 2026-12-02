@@ -613,6 +613,14 @@ def drain_inbox(db):
             row.status = "processed"
         return False
     if row.route == "multicom_ami" and row.event == "channel_hangup":
+        from ats.models import AnswerDetection
+
+        detection = db.get(AnswerDetection, attempt.id)
+        if (attempt.call_flow == "standard" and attempt.status in ACTIVE and not attempt.answered_at
+            and detection and detection.status == "HANGUP"):
+            finish_attempt(db, attempt, "failed", "customer_ended_during_amd")
+            row.status = "processed"
+            return True
         # A channel's Hangup does not establish the outcome of a multi-leg call.
         # A terminal ATSCall event can arrive later on another AMI connection.
         if attempt.status in ACTIVE and attempt.reason not in EVIDENCE_REQUIRED:
@@ -646,6 +654,13 @@ def drain_inbox(db):
         }
     if row.payload.get("recording_url"):
         attempt.agent_result = {**(attempt.agent_result or {}), "recording_url": str(row.payload["recording_url"])[:500]}
-    finish_attempt(db, attempt, row.event, row.payload.get("reason", ""))
+    reason = row.payload.get("reason", "")
+    if not reason and row.route == "multicom_ami" and row.event == "failed" and not attempt.answered_at:
+        from ats.models import AnswerDetection
+
+        detection = db.get(AnswerDetection, attempt.id)
+        if detection and detection.status == "HANGUP":
+            reason = "customer_ended_during_amd"
+    finish_attempt(db, attempt, row.event, reason)
     row.status = "processed"
     return True

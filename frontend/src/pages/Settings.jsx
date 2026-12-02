@@ -3,6 +3,7 @@ import { Save, Shield, PhoneCall, Cpu, RefreshCw, Key, CheckCircle, Database, Us
 import { api, waitForJob } from '../api';
 import { summarizeSaveResults, saveAllBeforeAction } from '../settingsSave';
 import Modal from '../components/Modal';
+import AmdSettings from '../components/AmdSettings';
 
 export default function Settings({ addToast, refreshKey }) {
   const actionAbort = useRef(null);
@@ -1105,6 +1106,7 @@ export default function Settings({ addToast, refreshKey }) {
             </div>
           </div>
         </div>
+        <AmdSettings value={ami} onChange={(key, value) => updateProvider('ami', key, value)} />
         <div className="rounded-2xl border border-line2 p-4 flex flex-col gap-3">
           <h3 className="text-xs font-bold text-white">Разрешённые А-номера операторов (добавочные номера ATOS)</h3>
           <p className="text-muted text-xs">

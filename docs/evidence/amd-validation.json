@@ -1,0 +1,70 @@
+{
+  "recorded_date": "2026-12-02",
+  "base_revision": "bc021aa",
+  "schema_revision": "0018",
+  "backend": {
+    "tests": 407,
+    "failures": 0,
+    "skipped": 0,
+    "seconds": 100.617,
+    "database": "Disposable local PostgreSQL",
+    "additional_installer_check": "passed: custom media writer is rejected before modification",
+    "warning": "Existing Starlette/httpx deprecation warning"
+  },
+  "frontend": {
+    "test_files": 13,
+    "tests": 82,
+    "failures": 0,
+    "production_build": "passed",
+    "build_note": "Non-blocking Vite chunk-size notice; main bundle about 501 kB, 130 kB gzip"
+  },
+  "native_asterisk": {
+    "result": "passed",
+    "tests": 7,
+    "failures": 0,
+    "seconds": 68.345,
+    "image": "andrius/asterisk:20@sha256:05391d46660b1dcadd193e265758fb06a785ad484b7add2a0cb0ba5e50a76929",
+    "scope": "Actual Asterisk, AMI, PJSIP and loopback-only synthetic RTP; no real carrier or PSTN",
+    "scenarios": [
+      "Short greeting then silence returns HUMAN and bridges normally",
+      "Long greeting returns MACHINE and still bridges normally",
+      "Inconclusive audio returns NOTSURE without storing a recording when disabled",
+      "Customer hangup during AMD does not create an artificial zero-second conversation",
+      "Missing app_amd returns UNAVAILABLE and continues the normal call",
+      "Standard outbound hangup during AMD finishes and releases resources",
+      "Existing AMD-disabled callback still bridges with bidirectional RTP"
+    ]
+  },
+  "browser": {
+    "result": "passed",
+    "browser": "Chromium",
+    "scope": "Built React frontend and real FastAPI/PostgreSQL with synthetic observations",
+    "scenarios": [
+      "Automatic robot filter and probabilistic badge",
+      "Actual CSV download includes AMD status and cause",
+      "Own caller-pool robot share, sample threshold and coverage",
+      "Unknown and unchecked calls excluded from determined-answer denominator",
+      "AMD starts disabled and a draft setting does not activate it"
+    ],
+    "page_errors": 0
+  },
+  "static_checks": {
+    "ruff": "passed",
+    "git_diff_check": "passed"
+  },
+  "invariants": [
+    "AMD observes only the bound customer channel and preserves first final result",
+    "Robot and uncertain detections never automatically hang up or quarantine numbers",
+    "Network ASR remains separate from the suspected answer type",
+    "Unknown, missing and historical observations never become human answers",
+    "Late hangup observation reconciles reversed AMI event order",
+    "Recording starts before AMD on the customer channel; no duplicate file writers",
+    "AMD works with recording disabled",
+    "Tenant configuration and result access stay scoped",
+    "Published V1/V2/V3 callback upgrades retain private backups and unrelated contexts"
+  ],
+  "accuracy_on_real_russian_calls": "Not measured; synthetic tests validate integration and lifecycle, not classification accuracy",
+  "default_enabled": false,
+  "production_deployment": "Not performed; user installs from main and enables AMD separately",
+  "amo_widget_update_required": false
+}

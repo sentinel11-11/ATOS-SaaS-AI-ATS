@@ -31,7 +31,8 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
         f"astvarlibdir=/var/lib/asterisk\nastdatadir={data_dir}\nastdbdir=/tmp\nastlogdir=/tmp\n"
         "astrundir=/tmp\nastspooldir=/var/spool/asterisk\n[options]\nverbose=5\n"
     )
-    (folder / "modules.conf").write_text("[modules]\nautoload=yes\n")
+    (folder / "modules.conf").write_text("[modules]\nautoload=yes\n" + ("noload=app_amd.so\n" if mode == "amd_missing" else ""))
+    (folder / "amd.conf").write_text("[general]\n")
     (folder / "logger.conf").write_text("[logfiles]\nconsole=notice,warning,error,verbose(5)\n")
     (folder / "manager.conf").write_text(
         "[general]\nenabled=yes\nbindaddr=0.0.0.0\nport=5038\n"
@@ -68,7 +69,9 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
             output.write(render(devices, "localhost"))
         (folder / "http.conf").write_text('[general]\nenabled=no\n#include "http-widget.conf"\n')
         (folder / "http-widget.conf").write_text("[general](+)\nenabled=yes\nbindaddr=0.0.0.0\nbindport=8088\n")
-    shutil.copy(root / "deploy/asterisk/extensions-ats-beta-callback.conf", folder / "extensions.conf")
+    (folder / "extensions.conf").write_text(
+        (root / "deploy/asterisk/extensions-ats-beta.conf").read_text() + "\n" +
+        (root / "deploy/asterisk/extensions-ats-beta-callback.conf").read_text())
     shutil.copy(Path(__file__).with_name("sip_callback_peer.py"), folder / "sip_peer.py")
     sounds = folder / "sounds/ats-beta"
     sounds.mkdir(parents=True)

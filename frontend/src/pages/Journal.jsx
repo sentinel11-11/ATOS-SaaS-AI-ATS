@@ -5,6 +5,7 @@ import { useAutoCallFilters, useCallData } from '../useCallData';
 import TimelineModal from '../components/TimelineModal';
 import RecordingPlayer from '../components/RecordingPlayer';
 import ExportMenu from '../components/ExportMenu';
+import AnswerBadge from '../components/AnswerBadge';
 import CallFilterFields, { callFilterParams, initialCallFilters } from '../components/CallFilterFields';
 
 const defaults = { ...initialCallFilters, from: '', to: '', q: '', scope: 'all', only_campaigns: false, campaign_id: '' };
@@ -70,7 +71,7 @@ export default function Journal({ addToast, refreshKey }) {
         <td className="px-2"><span className="block text-white">{call.contact_name || 'Клиент'}</span><span className="font-mono text-muted">{call.contact_phone}</span></td>
         <td className="px-2 text-muted">{directions[call.direction] || call.direction}</td><td className="px-2 text-muted">{call.operator_name || '—'}</td><td className="px-2 text-muted font-mono">{call.caller_id || '—'}</td>
         <td className="px-2 text-muted">{call.camp_name || '—'}</td><td className="px-2 text-muted">{call.duration_sec || 0} с</td>
-        <td className="px-2"><span className={`block ${call.outcome === 'reached' ? 'text-ok' : call.outcome === 'not_reached' ? 'text-bad' : 'text-muted'}`}>{outcomes[call.outcome] || 'Не определён'}</span><small className="text-dim">{call.result || call.status}</small></td>
+        <td className="px-2"><span className={`block ${call.outcome === 'reached' ? 'text-ok' : call.outcome === 'not_reached' ? 'text-bad' : 'text-muted'}`}>{outcomes[call.outcome] || 'Не определён'}</span>{call.direction === 'out' && <AnswerBadge call={call} />}</td>
         <td className="px-2"><RecordingPlayer source={call.recording} /></td>
         <td className="px-2"><button onClick={() => setTimelineCallId(call.id)} className="rounded-lg bg-line px-2 py-1 text-white">ВАТС Логи</button></td>
       </tr>)}

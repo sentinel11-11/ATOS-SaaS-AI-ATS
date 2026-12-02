@@ -197,6 +197,25 @@ class Attempt(Owned, Base):
     )
 
 
+class AnswerDetection(Base):
+    __tablename__ = "answer_detections"
+    attempt_id: Mapped[UUID] = mapped_column(primary_key=True)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="scheduled", server_default="scheduled")
+    cause: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    parameters: Mapped[dict] = mapped_column(JSON, default=dict)
+    endpoint: Mapped[str] = mapped_column(String(100))
+    channel: Mapped[str] = mapped_column(String(160), default="", server_default="")
+    uniqueid: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "attempt_id"], ["call_attempts.tenant_id", "call_attempts.id"]),
+        CheckConstraint("status IN ('scheduled','checking','HUMAN','MACHINE','NOTSURE','HANGUP','UNAVAILABLE')",
+                        name="ck_answer_detection_status"),
+    )
+
+
 class Outbox(Owned, Base):
     __tablename__ = "outbox"
     kind: Mapped[str] = mapped_column(String(24))

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from ats.callback_affinity import remember_outbound
 from ats.domain import ACTIVE, DIAL_STATUSES, Problem
 from ats.models import (
+    AnswerDetection,
     Attempt,
     BlacklistEntry,
     CallerNumber,
@@ -32,6 +33,7 @@ REASONS = {
     "customer_unavailable", "customer_busy", "customer_no_answer", "operator_cancelled",
     "callback_gate_denied", "callback_authorization_timeout", "callback_originate_failed",
     "callback_prompt_unavailable", "callback_confirmation_failed", "callback_parameters_invalid",
+    "customer_ended_during_amd",
 }
 
 
@@ -323,6 +325,10 @@ def handle_frame(factory, tenant_id, frame):
                     "operator_busy" if response and frame.get("Reason") == "5"
                     else "callback_originate_failed" if response else "customer_unavailable"
                 )
+                detection = db.get(AnswerDetection, attempt.id)
+                if (not attempt.bridged_at and detection and detection.status == "HANGUP"
+                    and reason != "operator_cancelled"):
+                    state, reason = "failed", "customer_ended_during_amd"
                 result = {"state": state, "reason": reason if state == "failed" else ""}
                 if custom and control:
                     result["source"] = "asterisk_scenario"

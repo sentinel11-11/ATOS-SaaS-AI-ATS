@@ -40,6 +40,16 @@ class Settings(BaseSettings):
     ami_dial_prefix: str = Field(default="", pattern=r"^[0-9]{0,10}$")
     ami_play_message: bool = True
     ami_record_calls: bool = True
+    ami_amd_enabled: bool = False
+    ami_amd_initial_silence_ms: int = Field(default=2500, ge=100, le=10000)
+    ami_amd_greeting_ms: int = Field(default=1500, ge=100, le=10000)
+    ami_amd_after_greeting_silence_ms: int = Field(default=800, ge=100, le=5000)
+    ami_amd_total_analysis_ms: int = Field(default=5000, ge=500, le=10000)
+    ami_amd_min_word_ms: int = Field(default=100, ge=20, le=1000)
+    ami_amd_between_words_ms: int = Field(default=50, ge=10, le=1000)
+    ami_amd_max_words: int = Field(default=3, ge=1, le=50)
+    ami_amd_silence_threshold: int = Field(default=256, ge=1, le=32767)
+    ami_amd_max_word_ms: int = Field(default=5000, ge=100, le=15000)
     callback_enabled: bool = False
     callback_max_seconds: int = Field(default=3600, ge=60, le=7200)
     webrtc_enabled: bool = False

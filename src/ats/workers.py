@@ -107,9 +107,12 @@ class Worker:
 
     def ami_event(self, frame):
         config = settings()
+        from ats.amd import handle_frame as handle_amd
         from ats.callbacks import handle_frame
 
         try:
+            if handle_amd(self.factory, config.telephony_tenant_id, frame):
+                return
             if handle_frame(self.factory, config.telephony_tenant_id, frame):
                 return
         except Exception as exc:
@@ -499,12 +502,20 @@ class Worker:
             event(db, attempt, "dispatching")
             if route == "multicom_ami":
                 attempt.external_id = str(attempt_id)
+                from ats.amd import prepare as prepare_amd
+
+                prepare_amd(db, attempt, runtime_config)
         # Crash from here until persisted response is ambiguous. No automatic redial.
         try:
             from ats.connections import settings_for_tenant
 
             with self.factory() as config_db:
                 runtime_config = settings_for_tenant(config_db, tenant_id)
+                if route == "multicom_ami":
+                    from ats.amd import frozen_config
+                    from ats.models import AnswerDetection
+
+                    runtime_config = frozen_config(runtime_config, config_db.get(AnswerDetection, attempt_id))
             media = False
             if media_inputs:
                 from ats.media import prepare_media

@@ -62,8 +62,13 @@ class Peer:
             timestamp += 160
 
         while time.monotonic() - started < 35 and not dialog.get("ended"):
-            send(bytes([payload_byte]) * 160)
             elapsed = time.monotonic() - started
+            sample = payload_byte
+            if role == "customer" and self.mode == "amd_human" and elapsed > .25:
+                sample = 0xD5  # A-law silence following a short greeting.
+            if role == "customer" and self.mode == "amd_unsure" and int(elapsed / .12) % 2:
+                sample = 0xD5
+            send(bytes([sample]) * 160)
             if role == "operator" and self.mode == "legacy_dtmf" and elapsed > 1 and not dtmf_sent:
                 event_stamp = timestamp
                 for index, duration in enumerate([160, 320, 480, 800, 800, 800]):
@@ -71,7 +76,8 @@ class Peer:
                          kind=dialog["dtmf"], marker=index == 0, stamp=event_stamp)
                     time.sleep(0.02)
                 dtmf_sent = True
-            if ((role == "customer" and elapsed > (25 if self.mode == "browser" else 2))
+            customer_limit = .25 if self.mode == "amd_hangup" else 5 if self.mode.startswith("amd_") else 25 if self.mode == "browser" else 2
+            if ((role == "customer" and elapsed > customer_limit)
                 or (role == "operator" and self.mode == "no_confirmation" and elapsed > 3)) and not bye_sent:
                 self.bye(dialog)
                 bye_sent = True

@@ -34,9 +34,11 @@ from sqlalchemy import (
 from sqlalchemy.orm import aliased
 
 from ats import api_calls
+from ats.amd import answer_type as amd_answer_type
 from ats.db import session
 from ats.domain import ACTIVE, DIAL_STATUSES, EVIDENCE_REQUIRED, Problem
 from ats.models import (
+    AnswerDetection,
     Attempt,
     Audit,
     CallerNumber,
@@ -85,7 +87,7 @@ def legacy_calls_query(p):
     ).correlate(Attempt).exists()
     callback = Attempt.call_flow.in_(["browser_callback", "mobile_callback"])
     network_answered = case(
-        (customer_answered | Attempt.bridged_at.is_not(None) | (~callback & Attempt.answered_at.is_not(None)), True),
+        (customer_answered | AnswerDetection.started_at.is_not(None) | Attempt.bridged_at.is_not(None) | (~callback & Attempt.answered_at.is_not(None)), True),
         (Attempt.status == "failed", False), else_=None,
     )
     # PostgreSQL keeps UNION output expressions even in several count/group
@@ -137,6 +139,10 @@ def legacy_calls_query(p):
             network_answered.label("network_answered"),
             Attempt.bridged_at.is_not(None).label("operator_connected"),
             func.coalesce(literal("/api/v2/recordings/") + recordings.c.id, "").label("recording"),
+            func.coalesce(AnswerDetection.status, "").label("amd_status"),
+            func.coalesce(AnswerDetection.cause, "").label("amd_cause"),
+            AnswerDetection.started_at.label("amd_started_at"),
+            AnswerDetection.finished_at.label("amd_finished_at"),
         )
         .join(
             CampaignItem,
@@ -152,6 +158,8 @@ def legacy_calls_query(p):
         )
         .outerjoin(customer, (customer.attempt_id == Attempt.id)
                    & (customer.tenant_id == Attempt.tenant_id) & (customer.role == "customer"))
+        .outerjoin(AnswerDetection, (AnswerDetection.attempt_id == Attempt.id)
+                   & (AnswerDetection.tenant_id == Attempt.tenant_id))
         .outerjoin(recordings, recordings.c.attempt_id == Attempt.id)
         .outerjoin(QueueEntry, (QueueEntry.attempt_id == Attempt.id) & (QueueEntry.tenant_id == Attempt.tenant_id))
         .outerjoin(WidgetCall, (WidgetCall.campaign_id == Campaign.id) & (WidgetCall.tenant_id == Attempt.tenant_id))
@@ -186,6 +194,7 @@ def legacy_calls_query(p):
                  (InboundCall.status.in_(_MISSED), False), else_=None),
             InboundCallback.answered_at.is_not(None),
             literal(""),
+            literal(""), literal(""), literal(None), literal(None),
         )
         .outerjoin(
             Contact,
@@ -227,6 +236,7 @@ def legacy_calls_query(p):
              (HistoricalCall.status.in_(_MISSED), False), else_=cast(literal(None), Boolean)),
         literal(False),
         literal(""),
+        literal(""), literal(""), literal(None), literal(None),
     ).where(HistoricalCall.tenant_id == p.tenant_id, ~HistoricalCall.hidden_from_journal)
     return union_all(current, incoming, historical).subquery("legacy_calls")
 
@@ -238,6 +248,8 @@ def call_row(row):
     item["recording"] = item.get("recording", "")
     answered = item.get("network_answered")
     item["outcome"] = "reached" if answered is True else "not_reached" if answered is False else "unknown"
+    status = item.get("amd_status", "")
+    item["answer_type"] = amd_answer_type(status, item.get("status") in {"completed", "failed"})
     return jsonable_encoder(item)
 
 
@@ -246,13 +258,22 @@ def canonical_number(value):
     return case((func.length(digits) == 11, func.right(digits, 10)), else_=digits)
 
 
+def _answer_type(rows):
+    return case((rows.c.amd_status == "HUMAN", "human"), (rows.c.amd_status == "MACHINE", "robot"),
+                ((rows.c.amd_status == "checking") & rows.c.status.in_(["completed", "failed"]), "unknown"),
+                (rows.c.amd_status == "checking", "checking"),
+                (rows.c.amd_status.in_(["NOTSURE", "HANGUP", "UNAVAILABLE"]), "unknown"), else_="not_checked")
+
+
 def filtered_calls(
     rows, p, *, only_campaigns=False, status="", campaign_id=None, scope="all", direction="",
     result_filter="", number="", pool_number="", operator_id=None, q="", route="",
-    from_date=None, to_date=None, db=None, recording_state="",
+    from_date=None, to_date=None, db=None, recording_state="", answer_type="",
 ):
     """The same predicates serve the journal, full exports and analytics."""
     query = select(rows)
+    if answer_type:
+        query = query.where(_answer_type(rows) == answer_type)
     if only_campaigns:
         query = query.where(rows.c.campaign_id != "")
     if status:
@@ -341,6 +362,7 @@ class CallsFilter(BaseModel):
     route: str = Field("", max_length=32)
     q: str = Field("", max_length=120)
     recording_state: str = Field("", pattern=r"^(|available|missing)$")
+    answer_type: str = Field("", pattern=r"^(|human|robot|unknown|not_checked|checking)$")
     from_date: str | None = Field(None, alias="from")
     to_date: str | None = Field(None, alias="to")
 
@@ -695,11 +717,11 @@ def _analytics_direction(rows):
 
 def _analytics_period(
     rows, p, start, end, *, direction="", route="", result_filter="", number="",
-    operator_id=None, campaign_id=None, pool_number="",
+    operator_id=None, campaign_id=None, pool_number="", answer_type="",
 ):
     query = filtered_calls(rows, p, direction=direction, route=route, result_filter=result_filter,
                            number=number, operator_id=operator_id, campaign_id=campaign_id,
-                           pool_number=pool_number)
+                           pool_number=pool_number, answer_type=answer_type)
     query = query.where(rows.c.started_at >= start, rows.c.started_at < end)
     return query.subquery("analytics_period")
 
@@ -769,6 +791,16 @@ def _analytics_delta(current, previous):
     return result
 
 
+def _amd_metrics(item, minimum, network_answers=None):
+    determined = item["amd_humans"] + item["amd_robots"]
+    checked = determined + item["amd_unknown"]
+    answers = item.get("network_answers", 0) if network_answers is None else network_answers
+    item.update(amd_determined=determined, amd_checked=checked,
+                amd_robot_share=round(100 * item["amd_robots"] / determined, 1) if determined else None,
+                amd_coverage=round(100 * checked / answers, 1) if answers else None,
+                amd_eligible=determined >= minimum)
+
+
 @router.get("/analytics")
 def analytics(
     from_date: str | None = Query(None, alias="from"),
@@ -781,6 +813,7 @@ def analytics(
     campaign_id: UUID | None = Query(None),
     pool_number: str = Query("", max_length=32),
     min_attempts: int = Query(10, ge=1, le=100000),
+    answer_type: str = Query("", pattern=r"^(|human|robot|unknown|not_checked|checking)$"),
     p=Depends(principal), db=Depends(session),
 ):
     """MegaFon-style tenant analytics over every normalized ATS call source."""
@@ -788,7 +821,7 @@ def analytics(
     rows = legacy_calls_query(p)
     period = _analytics_period(
         rows, p, start, end, direction=direction, route=route, result_filter=result_filter.lower(),
-        number=number, operator_id=operator_id, campaign_id=campaign_id, pool_number=pool_number,
+        number=number, operator_id=operator_id, campaign_id=campaign_id, pool_number=pool_number, answer_type=answer_type,
     )
     local_started = func.timezone(str(timezone), period.c.started_at)
     result = _analytics_result(period)
@@ -807,7 +840,7 @@ def analytics(
         datetime.combine(previous_start_d, time.min, timezone),
         datetime.combine(previous_end_d + timedelta(days=1), time.min, timezone),
         direction=direction, route=route, result_filter=result_filter.lower(),
-        number=number, operator_id=operator_id, campaign_id=campaign_id, pool_number=pool_number,
+        number=number, operator_id=operator_id, campaign_id=campaign_id, pool_number=pool_number, answer_type=answer_type,
     )
     previous = _analytics_summary(db, previous_period)
 
@@ -888,6 +921,10 @@ def analytics(
             func.count(period.c.id).filter(outgoing_dialed & period.c.network_answered.is_(False)).label("no_answers"),
             func.count(period.c.id).filter(outgoing_dialed & period.c.network_answered.is_(None)).label("unknown_outcomes"),
             func.count(period.c.id).filter(outgoing_dialed & period.c.operator_connected.is_(True)).label("operator_connections"),
+            func.count(period.c.id).filter(outgoing_dialed & (period.c.amd_status == "HUMAN")).label("amd_humans"),
+            func.count(period.c.id).filter(outgoing_dialed & (period.c.amd_status == "MACHINE")).label("amd_robots"),
+            func.count(period.c.id).filter(outgoing_dialed & (_answer_type(period) == "unknown")).label("amd_unknown"),
+            func.count(period.c.id).filter(outgoing_dialed & (_answer_type(period) == "checking")).label("amd_checking"),
             func.count(period.c.id).filter(direction_expr == "in").label("incoming"),
             func.count(period.c.id).filter(missed).label("missed"),
             func.coalesce(func.sum(period.c.duration_sec), 0).label("duration_seconds"),
@@ -909,6 +946,7 @@ def analytics(
         item["answer_rate"] = round(100 * item["network_answers"] / attempts, 1) if attempts else 0
         item["connection_rate"] = round(100 * item["operator_connections"] / attempts, 1) if attempts else 0
         item["eligible_for_best"] = attempts >= min_attempts
+        _amd_metrics(item, min_attempts)
         number_rows.append(item)
     number_rows.sort(key=lambda row: (not row["eligible_for_best"], -row["network_answers"] / row["outgoing_attempts"] if row["outgoing_attempts"] else 1,
                                      -row["outgoing_attempts"], row["number"]))
@@ -919,6 +957,9 @@ def analytics(
     pool_attempts = sum(row["outgoing_attempts"] for row in number_rows)
     pool_answers = sum(row["network_answers"] for row in number_rows)
     pool_connections = sum(row["operator_connections"] for row in number_rows)
+    amd_pool = {key: sum(row[key] for row in number_rows)
+                for key in ("amd_humans", "amd_robots", "amd_unknown", "amd_checking")}
+    _amd_metrics(amd_pool, min_attempts, network_answers=pool_answers)
 
     hour_expr = cast(extract("hour", local_started), Integer)
     dow_expr = cast(extract("dow", local_started), Integer)
@@ -983,7 +1024,8 @@ def analytics(
         "ok": True,
         "period": {"from": start_d, "to": end_d, "days": span_days, "timezone": str(timezone)},
         "filters": {"direction": direction, "route": route, "result": result_filter, "number": number,
-                    "operator_id": operator_id, "campaign_id": campaign_id, "pool_number": pool_number, "min_attempts": min_attempts},
+                    "operator_id": operator_id, "campaign_id": campaign_id, "pool_number": pool_number, "min_attempts": min_attempts,
+                    "answer_type": answer_type},
         "summary": summary,
         "previous": {"period": {"from": previous_start_d, "to": previous_end_d}, "summary": previous,
                       "delta_percent": _analytics_delta(summary, previous)},
@@ -1001,7 +1043,7 @@ def analytics(
                          "network_answers": pool_answers, "operator_connections": pool_connections,
                          "answer_rate": round(100 * pool_answers / pool_attempts, 1) if pool_attempts else 0,
                          "connection_rate": round(100 * pool_connections / pool_attempts, 1) if pool_attempts else 0,
-                         "min_attempts": min_attempts},
+                         "min_attempts": min_attempts, **amd_pool},
         "by_day": days,
         "by_hour": heatmap_rows,
         "hour_summary": {"weekday_totals": weekday_totals, "hour_totals": hour_totals,
@@ -1024,18 +1066,19 @@ def export_analytics(
     number: str = Query("", max_length=32),
     operator_id: UUID | None = Query(None), campaign_id: UUID | None = Query(None),
     pool_number: str = Query("", max_length=32), min_attempts: int = Query(10, ge=1, le=100000),
+    answer_type: str = Query("", pattern=r"^(|human|robot|unknown|not_checked|checking)$"),
     p=Depends(admin), db=Depends(session),
 ):
     report = analytics(
         from_date=from_date, to_date=to_date, direction=direction, route=route, result_filter=result_filter,
         number=number, operator_id=operator_id, campaign_id=campaign_id, pool_number=pool_number,
-        min_attempts=min_attempts, p=p, db=db,
+        min_attempts=min_attempts, answer_type=answer_type, p=p, db=db,
     )
     sections = [
         ("По месяцам", ["month", "calls", "successful", "missed", "incoming", "outgoing", "minutes"], report["by_month"]),
         ("По направлениям", ["direction", "calls", "successful", "missed", "duration_seconds"], report["by_direction"]),
         ("Рейтинг сотрудников", ["rank", "name", "extension", "calls", "total_successful", "calls_per_day", "calls_per_hour", "load_percent"], report["by_employee"]),
-        ("Номера пула", ["number", "outgoing_attempts", "network_answers", "answer_rate", "operator_connections", "connection_rate", "no_answers", "unknown_outcomes", "incoming", "missed", "eligible_for_best", "is_best"], report["by_number"]),
+        ("Номера пула", ["number", "outgoing_attempts", "network_answers", "answer_rate", "operator_connections", "connection_rate", "no_answers", "unknown_outcomes", "incoming", "missed", "eligible_for_best", "is_best", "amd_checked", "amd_humans", "amd_robots", "amd_unknown", "amd_checking", "amd_robot_share", "amd_coverage", "amd_eligible"], report["by_number"]),
         ("Нагрузка по часам", ["weekday", "hour", "calls", "incoming", "outgoing", "successful", "missed"], report["by_hour"]),
     ]
     if request.url.path.endswith(".xlsx"):
@@ -1072,11 +1115,12 @@ def export_calls(request: Request, data: Annotated[CallsFilter, Query()], p=Depe
     query = query.order_by(rows.c.started_at.desc(), rows.c.id)
     headers = ["id", "started_at", "ended_at", "name", "phone", "caller_id", "campaign_id",
                "direction", "result", "detail", "duration_sec", "recording", "operator_name",
-               "outcome", "network_answered", "operator_connected"]
+               "outcome", "network_answered", "operator_connected", "answer_type", "amd_status", "amd_cause", "amd_started_at", "amd_finished_at"]
     values = ([str(r.id), r.started_at, r.ended_at or "", r.contact_name, r.contact_phone, r.caller_id,
                r.campaign_id or 0, r.direction, r.result, r.detail, int(r.duration_sec or 0), r.recording, r.operator_name,
                "reached" if r.network_answered is True else "not_reached" if r.network_answered is False else "unknown",
-               r.network_answered, r.operator_connected]
+               r.network_answered, r.operator_connected, amd_answer_type(r.amd_status, r.status in {"completed", "failed"}), r.amd_status, r.amd_cause,
+               r.amd_started_at or "", r.amd_finished_at or ""]
               for r in db.execute(query.execution_options(yield_per=1000)))
     excel = request.url.path.endswith(".xlsx")
     content = xlsx_document([("Журнал звонков", headers, values)]) if excel else csv_document(headers, values)

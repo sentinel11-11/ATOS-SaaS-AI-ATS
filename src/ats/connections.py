@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import select
 
+from ats.amd import OPTIONS as AMD_OPTIONS
 from ats.config import Settings, settings
 from ats.domain import Problem
 from ats.models import ConnectionProfile
@@ -47,9 +48,10 @@ FIELDS = {
     "records": {"base_url", "link_ttl_hours", "link_secret", "link_secret_env"},
     "crm": {"driver"},
 }
+FIELDS["ami"].update({"amd_enabled", *AMD_OPTIONS})
 BOOLEAN_FIELDS = {"tls", "record_calls", "play_message", "inbound_enabled", "record",
                   "auto_create_contacts", "auto_create_tasks", "unsorted_on_new", "disabled", "sync_enabled",
-                  "enabled"}
+                  "enabled", "amd_enabled"}
 ENV_FIELDS = {
     ("megafon_vats", "api_key_env"): "ATS_MEGAFON_API_KEY",
     ("megafon_vats", "crm_token_env"): "ATS_MEGAFON_CRM_TOKEN",
@@ -127,6 +129,14 @@ def _public_url(value, suffixes=None):
 def _validate(provider, field, value):
     if field in BOOLEAN_FIELDS:
         return truthy(value)
+    if provider == "ami" and field in AMD_OPTIONS:
+        if type(value) not in {int, str} or not re.fullmatch(r"[0-9]{1,6}", str(value)):
+            raise Problem(422, "invalid_amd_parameter", field)
+        result = int(value)
+        _, low, high = AMD_OPTIONS[field]
+        if not low <= result <= high:
+            raise Problem(422, "invalid_amd_parameter", field)
+        return result
     if field == "operator_number_map":
         if not isinstance(value, dict) or len(value) > 500:
             raise Problem(422, "invalid_operator_number_map")
@@ -224,7 +234,9 @@ def _defaults(config, tenant_id):
                 "caller_id_format": "d10", "context": getattr(config, "ami_context", "ats-beta"),
                 "answer_context": getattr(config, "ami_answer_context", "ats-beta-answer"),
                 "inbound_contexts": config.inbound_contexts, "record_calls": True, "play_message": True,
-                "inbound_enabled": config.inbound_enabled if phone_bound else False, "dial_prefix": ""},
+                "inbound_enabled": config.inbound_enabled if phone_bound else False, "dial_prefix": "",
+                "amd_enabled": config.ami_amd_enabled if phone_bound else False,
+                **{key: getattr(config, "ami_" + key) if phone_bound else bounds[0] for key, bounds in AMD_OPTIONS.items()}},
         "megafon_vats": {"base_url": config.megafon_url if phone_bound else "", "api_key": MASK if phone_bound and config.megafon_api_key.get_secret_value() else "",
                          "crm_token": MASK if phone_bound and config.megafon_crm_token.get_secret_value() else "",
                          "api_key_env": "ATS_MEGAFON_API_KEY", "crm_token_env": "ATS_MEGAFON_CRM_TOKEN",
@@ -314,6 +326,7 @@ def settings_for_tenant(db, tenant_id):
         "megafon_vats": {"base_url": "megafon_url", "api_key": "megafon_api_key", "crm_token": "megafon_crm_token", "default_user": "megafon_user"},
         "amocrm": {"access_token": "amo_access_token", "webhook_token": "amo_webhook_token"},
     }
+    mappings["ami"].update({key: "ami_" + key for key in {"amd_enabled", *AMD_OPTIONS}})
     for provider, row in profiles.items():
         values = {**(row.public_values or {}), **decrypt_profile(row)}
         for source, target in mappings.get(provider, {}).items():

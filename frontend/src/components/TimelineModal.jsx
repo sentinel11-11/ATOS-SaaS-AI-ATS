@@ -3,8 +3,10 @@ import { Clock, Phone, Radio, Shield } from 'lucide-react';
 import { api } from '../api';
 import Modal from './Modal';
 import RecordingPlayer from './RecordingPlayer';
+import AnswerBadge from './AnswerBadge';
 
 const REASON_MESSAGES = {
+  customer_ended_during_amd: 'Клиент завершил звонок во время проверки AMD, до соединения с менеджером.',
   ami_endpoint_unavailable: 'Asterisk отклонил проверку PJSIP endpoint выбранного А-номера. Проверьте alias mcm-cli и право AMI system.',
   ami_permission_denied: 'Asterisk отказал AMI-аккаунту в выполнении действия. Проверьте права выделенного аккаунта ATOS.',
   ami_authentication_failed: 'Asterisk отклонил вход AMI-аккаунта. Проверьте пользователя и сохранённый пароль AMI.',
@@ -75,6 +77,7 @@ export default function TimelineModal({ callId, onClose }) {
             <div>
               <span className="text-dim block">Результат</span>
               <span className="font-semibold text-acc2">{call.result || call.status}</span>
+              {call.direction === 'out' && <AnswerBadge call={call} detail />}
             </div>
             <div>
               <span className="text-dim block">Длительность</span>

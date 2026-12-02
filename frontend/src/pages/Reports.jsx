@@ -15,6 +15,7 @@ import { api } from '../api';
 import { useAutoCallFilters, useCallData } from '../useCallData';
 import CallFilterFields, { callFilterParams, initialCallFilters } from '../components/CallFilterFields';
 import ExportMenu from '../components/ExportMenu';
+import PoolAmdTable from '../components/PoolAmdTable';
 
 const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const DIRECTION_NAMES = { in: 'Входящие', out: 'Исходящие', internal: 'Внутренние' };
@@ -178,21 +179,26 @@ function EmployeeReport({ report }) {
 }
 
 function NumberReport({ report }) {
+  const [view, setView] = useState('calls');
   const rows = report.by_number || [];
   const pool = report.pool_summary || {};
   const best = report.best_number;
   return <div className="space-y-5">
     <SectionTitle>Статистика по номерам пула</SectionTitle>
-    <div className="grid md:grid-cols-2 gap-3">
+    <div className="grid md:grid-cols-3 gap-3">
       <div className="rounded-xl bg-[#0b1728] border border-line p-4"><div className="text-xs text-muted">Лучший номер по ответам сети</div><div className="text-lg text-white font-bold mt-2">{best?.number || 'Недостаточно данных'}</div><div className="text-xs text-muted mt-1">{best ? `${number(best.answer_rate,1)}% · ${number(best.network_answers)} ответов / ${number(best.outgoing_attempts)} попыток` : `Нужно минимум ${pool.min_attempts || 10} исходящих попыток на номер`}</div></div>
       <Kpi label="Ответы сети по пулу (ASR)" value={`${number(pool.answer_rate,1)}%`} hint={`${number(pool.network_answers)} ответов / ${number(pool.outgoing_attempts)} исходящих попыток`} color="text-ok" />
+      <Kpi label="Роботы среди определённых (AMD)" value={pool.amd_robot_share == null ? '—' : `${number(pool.amd_robot_share,1)}%`} hint={pool.amd_checked ? `${number(pool.amd_robots)} / ${number(pool.amd_determined)} определённых · проверено ${number(pool.amd_coverage,1)}% ответов` : 'Проверенных ответов AMD ещё нет'} color="text-warn" />
     </div>
+    <div className="flex gap-2">{[['calls','Дозвон по номерам'],['amd','Роботы и нагрев (AMD)']].map(([key,label]) => <button key={key} type="button" onClick={() => setView(key)} className={`px-3 py-2 rounded-lg text-xs ${view === key ? 'bg-acc text-white' : 'bg-line/60 text-muted'}`}>{label}</button>)}</div>
+    {view === 'amd' ? <PoolAmdTable rows={rows} minimum={pool.min_attempts || 10} /> : <>
     <p className="text-xs text-dim">Дозвон = ответ клиентского плеча. Ответ телефона менеджера не учитывается. Ответ сети может быть автоответчиком. Сравнение номеров показывает результат выбранного периода.</p>
     {!rows.length ? <Empty>В пуле нет номеров для выбранных условий</Empty> : <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-muted">{['А-номер из пула','Состояние','Исходящие попытки','Ответы сети','Дозвон, %','Соединения с оператором','Конверсия в соединение, %','Нет ответа','Ожидание / неизвестно','Входящие','Пропущенные входящие'].map((label) => <th key={label} className="py-2 pr-3">{label}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.id || row.number} className={`border-b border-line/40 ${best?.number === row.number ? 'bg-ok/5' : ''}`}>
       <td className="py-3 pr-3 font-mono text-white">{row.number}{best?.number === row.number && <span className="block font-sans text-ok text-[10px]">Лучший за период</span>}</td>
       <td className="pr-3 text-muted">{row.quarantined ? 'Карантин' : row.enabled ? 'Включён' : 'Отключён'}</td>
       <td>{number(row.outgoing_attempts)}</td><td>{number(row.network_answers)}</td><td className="text-ok">{number(row.answer_rate,1)}%</td><td>{number(row.operator_connections)}</td><td>{number(row.connection_rate,1)}%</td><td>{number(row.no_answers)}</td><td>{number(row.unknown_outcomes)}</td><td>{number(row.incoming)}</td><td className="text-bad">{number(row.missed)}</td>
     </tr>)}</tbody></table></div>}
+    </>}
   </div>;
 }
 
