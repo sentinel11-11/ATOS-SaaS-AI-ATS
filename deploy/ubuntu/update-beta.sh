@@ -49,6 +49,10 @@ install -d -o ats-beta -g ats-beta -m 0700 /var/lib/ats-beta/recordings
 if ! grep -q '^ATS_RECORDINGS_DIR=' /etc/ats-beta/ats.env; then
   printf '\nATS_RECORDINGS_DIR=/var/lib/ats-beta/recordings\n' >> /etc/ats-beta/ats.env
 fi
+.venv/bin/python scripts/prepare-retention-storage.py
+install -o root -g root -m 0644 deploy/ubuntu/ats-beta-worker@.service /etc/systemd/system/ats-beta-worker@.service
+systemd-analyze verify /etc/systemd/system/ats-beta-worker@.service
+systemctl daemon-reload
 systemctl start "${units[@]}"
 curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:9130/health/ready
 printf '\nBeta updated. Database backup: %s/ats_beta.dump\n' "$backup_dir"

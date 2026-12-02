@@ -12,6 +12,8 @@ AFFINITY_TTL = timedelta(days=7)
 
 
 def remember_outbound(db, attempt, dialed_at):
+    from ats.retention import callback_days
+
     try:
         phone = phone_e164(attempt.phone)
     except ValueError:
@@ -23,7 +25,8 @@ def remember_outbound(db, attempt, dialed_at):
         return
     statement = insert(CallbackAffinity).values(
         tenant_id=attempt.tenant_id, phone=phone, last_operator_id=operator_id,
-        call_flow=attempt.call_flow, dialed_at=dialed_at, expires_at=dialed_at + AFFINITY_TTL,
+        call_flow=attempt.call_flow, dialed_at=dialed_at,
+        expires_at=dialed_at + timedelta(days=callback_days(db, attempt.tenant_id)),
     )
     db.execute(statement.on_conflict_do_update(
         index_elements=[CallbackAffinity.tenant_id, CallbackAffinity.phone],

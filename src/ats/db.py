@@ -4,9 +4,9 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from ats.config import settings
-from ats.models import RuntimeLog
+from ats.models import RetentionPolicy, RuntimeLog, StorageDeletion
 
-SCHEMA_REVISION = "0018"
+SCHEMA_REVISION = "0019"
 
 
 @lru_cache
@@ -36,7 +36,7 @@ def _queue_ui_notifications(db, _flush_context):
         # A read-only POST (journal, searches) writes a request log. Broadcasting
         # that log makes every subscribed browser repeat the read and log it
         # again, forming a self-sustaining refresh loop across all pages.
-        if isinstance(obj, RuntimeLog):
+        if isinstance(obj, (RuntimeLog, RetentionPolicy, StorageDeletion)):
             continue
         tenant_id = getattr(obj, "tenant_id", None)
         if tenant_id is not None:

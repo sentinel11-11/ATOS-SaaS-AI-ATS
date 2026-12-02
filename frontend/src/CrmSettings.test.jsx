@@ -9,7 +9,7 @@ vi.mock('./api', () => ({api: vi.fn(), waitForJob: vi.fn(async result => result)
 afterEach(cleanup);
 afterEach(() => vi.restoreAllMocks());
 
-function respond(path, options) {
+async function respond(path, options) {
   if (path === '/settings/raw' && !options?.body) return {provider_config: {
     crm: {driver: 'amocrm'}, amocrm: {subdomain: 'omkr', account_id: ''}, multicom: {account_id: ''},
   }};

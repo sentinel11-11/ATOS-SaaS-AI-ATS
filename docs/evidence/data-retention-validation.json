@@ -1,0 +1,31 @@
+{
+  "recorded_date": "2026-12-02",
+  "base_revision": "6ec2309",
+  "schema": "0019",
+  "backend": {
+    "new_retention_tests": 24,
+    "retention_tests_result": "passed",
+    "full_run_passed": 430,
+    "updater_fixture_failure": "Fixture lacked the newly installed worker unit; extended fixture and reran the updater test successfully",
+    "updater_retest": "1 passed",
+    "warning": "Existing Starlette/httpx deprecation warning"
+  },
+  "frontend": {"test_files": 14, "tests": 86, "failures": 0, "production_build": "passed"},
+  "checks": {"ruff": "passed", "shell_syntax": "passed", "git_diff_check": "passed"},
+  "browser": {
+    "result": "passed",
+    "browser": "Chromium",
+    "backend": "Real FastAPI and disposable PostgreSQL",
+    "widths": [1920, 1600, 1280, 1024, 768, 390],
+    "scenarios": [
+      "Default periods and independent settings persist after reload",
+      "Scheduler expiration removes actual audio files and returns 404 for their recording URL",
+      "Cleanup result is visible in the settings form",
+      "Unsaved draft survives SSE refresh and manual status refresh",
+      "Storage form fits every tested width"
+    ],
+    "page_javascript_errors": 0
+  },
+  "production_deployment": "Not performed; user installs from main",
+  "amo_widget_update_required": false
+}

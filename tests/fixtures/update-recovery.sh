@@ -14,6 +14,8 @@ psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 -c 'CREATE TABLE call_attempts (
 ln -s /usr/local/bin/psql /usr/bin/psql
 
 mkdir -p /opt/ats-beta/.venv/bin /etc/ats-beta /var/lib/ats-beta
+mkdir -p /opt/ats-beta/deploy/ubuntu /etc/systemd/system
+cp /input/ats-beta-worker@.service /opt/ats-beta/deploy/ubuntu/
 mkdir -p /opt/ats-beta-tools/installer/bin /opt/ats-beta-tools/node-v24.19.0-linux-x64/bin
 printf '%s\n' 'ATS_DATABASE_URL=postgresql+psycopg://ats-beta@/ats_beta?host=/var/run/postgresql' >/etc/ats-beta/ats.env
 cat >/usr/bin/runuser <<'SCRIPT'
@@ -35,6 +37,12 @@ cat >/usr/bin/curl <<'SCRIPT'
 #!/bin/sh
 printf 'health probe\n' >>/tmp/update-events
 SCRIPT
+cat >/usr/bin/systemd-analyze <<'SCRIPT'
+#!/bin/sh
+test "$1" = verify
+test -s "$2"
+printf 'unit verified\n' >>/tmp/update-events
+SCRIPT
 cat >/opt/ats-beta/.venv/bin/python <<'SCRIPT'
 #!/bin/sh
 echo 'ModuleNotFoundError: No module named ats' >&2
@@ -48,15 +56,20 @@ rm -r /opt/ats-beta/.venv/lib/python3.12/site-packages/cryptography/__pycache__
 printf 'uv repaired\n' >>/tmp/update-events
 cat >/opt/ats-beta/.venv/bin/python <<'PYTHON'
 #!/bin/sh
-test "$1" = -m && test "$2" = alembic
-printf 'alembic upgrade\n' >>/tmp/update-events
+if test "$1" = -m && test "$2" = alembic; then
+  printf 'alembic upgrade\n' >>/tmp/update-events
+elif test "$1" = scripts/prepare-retention-storage.py; then
+  printf 'storage permissions prepared\n' >>/tmp/update-events
+else
+  exit 11
+fi
 PYTHON
 SCRIPT
 cat >/opt/ats-beta-tools/node-v24.19.0-linux-x64/bin/npm <<'SCRIPT'
 #!/bin/sh
 printf 'npm %s\n' "$*" >>/tmp/update-events
 SCRIPT
-chmod +x /usr/bin/runuser /usr/bin/git /usr/bin/systemctl /usr/bin/curl
+chmod +x /usr/bin/runuser /usr/bin/git /usr/bin/systemctl /usr/bin/curl /usr/bin/systemd-analyze
 chmod +x /opt/ats-beta/.venv/bin/python /opt/ats-beta-tools/installer/bin/uv /opt/ats-beta-tools/node-v24.19.0-linux-x64/bin/npm
 chown -R ats-beta:ats-beta /opt/ats-beta
 mkdir -p /opt/ats-beta/.venv/lib/python3.12/site-packages/cryptography/__pycache__
@@ -75,6 +88,8 @@ bash /input/update-beta.sh
 test "$(stat -c %U /tmp/external-interpreter)" = root
 grep -Fxq 'uv repaired' /tmp/update-events
 grep -Fxq 'alembic upgrade' /tmp/update-events
+grep -Fxq 'storage permissions prepared' /tmp/update-events
+grep -Fxq 'unit verified' /tmp/update-events
 grep -Fxq 'health probe' /tmp/update-events
 test -s /var/lib/ats-beta/backups/*/ats_beta.dump
 

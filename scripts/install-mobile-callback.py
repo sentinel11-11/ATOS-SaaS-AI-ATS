@@ -146,7 +146,7 @@ def install_audio():
             raise InstallationError("Asterisk callback directories must not be symbolic links")
         folder.mkdir(parents=True, exist_ok=True)
         os.chown(folder, account.pw_uid, group.gr_gid)
-        os.chmod(folder, 0o750)
+        os.chmod(folder, 0o2770)
     subprocess.run(["usermod", "-a", "-G", "asterisk", "ats-beta"], check=True)
 
 

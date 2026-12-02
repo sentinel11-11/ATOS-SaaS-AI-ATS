@@ -4,9 +4,11 @@ import { api, waitForJob } from '../api';
 import { summarizeSaveResults, saveAllBeforeAction } from '../settingsSave';
 import Modal from '../components/Modal';
 import AmdSettings from '../components/AmdSettings';
+import RetentionSettings from '../components/RetentionSettings';
 
 export default function Settings({ addToast, refreshKey }) {
   const actionAbort = useRef(null);
+  const loaded = useRef(false);
   useEffect(() => {
     actionAbort.current = new AbortController();
     return () => actionAbort.current?.abort();
@@ -36,7 +38,7 @@ export default function Settings({ addToast, refreshKey }) {
   };
 
   const loadAll = async () => {
-    setLoading(true);
+    if (!loaded.current) setLoading(true);
     const [rawRes, basicRes, usersRes, amoUsersRes] = await Promise.all([
       api('/settings/raw'),
       api('/settings'),
@@ -61,6 +63,7 @@ export default function Settings({ addToast, refreshKey }) {
     } else {
       setAmoUsers([]);
     }
+    loaded.current = true;
     setLoading(false);
   };
 
@@ -352,6 +355,8 @@ export default function Settings({ addToast, refreshKey }) {
           <Save className="w-4 h-4" /> Сохранить все настройки
         </button>
       </div>
+
+      <RetentionSettings addToast={addToast} />
 
       {/* SECTION 1: Users & Operators Management */}
       <div className="glass-panel p-6 rounded-2xl flex flex-col gap-4">

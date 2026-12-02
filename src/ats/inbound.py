@@ -40,6 +40,8 @@ def ingest_inbound(db, tenant_id, route, external_id, phone, destination, state,
         contact = Contact(tenant_id=tenant_id, phone=phone, name="Входящий звонок", consent=False)
         db.add(contact)
         db.flush()
+    if contact:
+        contact.last_activity_at = now()
     db.execute(
         insert(InboundCall)
         .values(

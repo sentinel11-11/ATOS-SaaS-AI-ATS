@@ -4,6 +4,7 @@ import random
 import re
 import signal
 import threading
+import time
 from datetime import timedelta
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -104,6 +105,15 @@ class Worker:
         self.crm = crm
         self.injected_crm = crm is not None
         self.crm_drivers = {}
+        self._retention_next = 0
+
+    def retention(self):
+        if time.monotonic() < self._retention_next:
+            return
+        self._retention_next = time.monotonic() + 60
+        from ats.retention import run_due
+
+        run_due(self.factory)
 
     def ami_event(self, frame):
         config = settings()
@@ -1137,6 +1147,7 @@ def main():
                 if args.role == "scheduler":
                     worker.schedule()
                     worker.watchdog()
+                    worker.retention()
                 elif args.role == "telephony":
                     # Keep AMI subscribed across reconnects and process restarts.
                     if (

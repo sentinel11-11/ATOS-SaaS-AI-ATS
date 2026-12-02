@@ -268,5 +268,5 @@ def recording_download(recording_id: UUID, download: bool = False, p=Depends(pri
         raise Problem(404, "recording_file_missing")
     extension = "ogg" if row.content_type == "audio/ogg" else "wav"
     return FileResponse(path, media_type=row.content_type,
-                        filename=f"call-{row.attempt_id}.{extension}" if download else None,
+                        filename=f"call-{row.attempt_id or row.source_attempt_id or row.id}.{extension}" if download else None,
                         content_disposition_type="attachment" if download else "inline")

@@ -376,6 +376,7 @@ def schedule_one(db, tenant_id):
             )
             or 0
         )
+        contact.last_activity_at = now()
         attempt = repo.add(
             Attempt,
             id=uuid4(),
@@ -453,6 +454,8 @@ def finish_attempt(db, attempt, event, reason=""):
         return
     repo = TenantRepository(db, attempt.tenant_id)
     item = repo.get(CampaignItem, attempt.item_id, lock=True)
+    if item.contact_id:
+        repo.get(Contact, item.contact_id).last_activity_at = now()
     item.status = attempt.status
     attempt.ended_at = now()
     campaign = repo.get(Campaign, item.campaign_id)

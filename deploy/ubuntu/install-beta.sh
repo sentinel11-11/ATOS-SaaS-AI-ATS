@@ -155,6 +155,7 @@ fi
 chown root:ats-beta /etc/ats-beta/ats.env
 chmod 0640 /etc/ats-beta/ats.env
 install -d -o ats-beta -g ats-beta -m 0700 /var/lib/ats-beta/recordings
+"$project_dir/.venv/bin/python" scripts/prepare-retention-storage.py
 for unit_file in ats-beta-api.service ats-beta-worker@.service; do
   install -o root -g root -m 0644 "deploy/ubuntu/$unit_file" "/etc/systemd/system/$unit_file"
 done

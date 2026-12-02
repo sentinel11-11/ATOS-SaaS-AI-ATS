@@ -83,6 +83,9 @@ class Contact(Owned, Base):
     crm_contact_id: Mapped[int | None] = mapped_column(Integer)
     crm_context: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_activity_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now, onupdate=now, server_default=func.now()
+    )
     group: Mapped[str] = mapped_column(String(120), default="", server_default="")
     email: Mapped[str] = mapped_column(String(254), default="", server_default="")
     notes: Mapped[str] = mapped_column(Text, default="", server_default="")
@@ -96,6 +99,7 @@ class Contact(Owned, Base):
         UniqueConstraint("tenant_id", "phone"),
         UniqueConstraint("tenant_id", "id"),
         Index("ix_contacts_tenant_group", "tenant_id", "group"),
+        Index("ix_contacts_retention", "tenant_id", "last_activity_at"),
     )
 
 
@@ -180,6 +184,7 @@ class Attempt(Owned, Base):
     bridge_ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pending_terminal: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     route_snapshot: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    recording_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
         UniqueConstraint("item_id", "ordinal", name="uq_attempt_item_ordinal"),
@@ -474,6 +479,41 @@ class WorkspaceSettings(Owned, Base):
     __table_args__ = (UniqueConstraint("tenant_id"),)
 
 
+class RetentionPolicy(Owned, Base):
+    __tablename__ = "retention_policies"
+    contacts_days: Mapped[int] = mapped_column(default=0, server_default="0")
+    recordings_days: Mapped[int] = mapped_column(default=0, server_default="0")
+    call_history_days: Mapped[int] = mapped_column(default=0, server_default="0")
+    service_data_days: Mapped[int] = mapped_column(default=0, server_default="0")
+    callback_affinity_days: Mapped[int] = mapped_column(default=7, server_default="7")
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_result: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    __table_args__ = (
+        UniqueConstraint("tenant_id"),
+        CheckConstraint("contacts_days BETWEEN 0 AND 3650"),
+        CheckConstraint("recordings_days BETWEEN 0 AND 3650"),
+        CheckConstraint("call_history_days BETWEEN 0 AND 3650"),
+        CheckConstraint("service_data_days BETWEEN 0 AND 3650"),
+        CheckConstraint("callback_affinity_days BETWEEN 1 AND 3650"),
+    )
+
+
+class StorageDeletion(Owned, Base):
+    """Durable file cleanup intent; no foreign key to the data being removed."""
+
+    __tablename__ = "storage_deletions"
+    kind: Mapped[str] = mapped_column(String(20))
+    storage_key: Mapped[str] = mapped_column(String(80))
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")
+    last_error: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "kind", "storage_key"),
+        CheckConstraint("kind IN ('recording','asterisk','media')"),
+        Index("ix_storage_deletions_due", "available_at"),
+    )
+
+
 class ConnectionProfile(Owned, Base):
     __tablename__ = "connection_profiles"
     provider: Mapped[str] = mapped_column(String(32))
@@ -542,13 +582,15 @@ class RuntimeLog(Owned, Base):
 
 class Recording(Owned, Base):
     __tablename__ = "recordings"
-    attempt_id: Mapped[UUID]
+    attempt_id: Mapped[UUID | None]
+    source_attempt_id: Mapped[UUID | None]
     storage_key: Mapped[str] = mapped_column(String(40), unique=True)
     content_type: Mapped[str] = mapped_column(String(40))
     size_bytes: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_recording_tenant_id"),
+        Index("ix_recordings_retention", "tenant_id", "created_at"),
         ForeignKeyConstraint(
             ["tenant_id", "attempt_id"], ["call_attempts.tenant_id", "call_attempts.id"]
         ),
