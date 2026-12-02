@@ -9,13 +9,15 @@ import base64
 import binascii
 import io
 from datetime import date, datetime, time, timedelta
+from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, Depends, Query, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, Query, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
+    Boolean,
     Date,
     Integer,
     String,
@@ -38,11 +40,13 @@ from ats.models import (
     Audit,
     CallerNumber,
     CallEvent,
+    CallLeg,
     Campaign,
     CampaignItem,
     Contact,
     HistoricalCall,
     InboundCall,
+    InboundCallback,
     Inbox,
     Operator,
     Outbox,
@@ -57,6 +61,7 @@ from ats.models import (
 from ats.repositories import TenantRepository
 from ats.security import admin, principal
 from ats.services import finish_attempt
+from ats.spreadsheets import xlsx_document
 from ats.workspace_service import audit, csv_document
 
 router = APIRouter(prefix="/api/v2", tags=["legacy interface: journal and reports"])
@@ -67,6 +72,25 @@ _LIVE_INBOUND = {"ringing", "answered", "accepted", "connected"}
 
 def legacy_calls_query(p):
     """One compatible row shape for current, incoming and imported calls."""
+    customer = select(CallLeg.id).where(
+        CallLeg.tenant_id == Attempt.tenant_id, CallLeg.attempt_id == Attempt.id,
+        CallLeg.role == "customer",
+    ).correlate(Attempt)
+    customer_dialed = customer.where(CallLeg.status != "prepared").exists()
+    customer_answered = customer.where(or_(CallLeg.answered_at.is_not(None),
+                                           CallLeg.dial_status == "ANSWER", CallLeg.entered_bridge_at.is_not(None))).exists()
+    dispatched = select(CallEvent.id).where(
+        CallEvent.tenant_id == Attempt.tenant_id, CallEvent.attempt_id == Attempt.id,
+        CallEvent.event == "dispatching",
+    ).correlate(Attempt).exists()
+    callback = Attempt.call_flow.in_(["browser_callback", "mobile_callback"])
+    network_answered = case(
+        (customer_answered | Attempt.bridged_at.is_not(None) | (~callback & Attempt.answered_at.is_not(None)), True),
+        (Attempt.status == "failed", False), else_=None,
+    )
+    recording_id = select(cast(Recording.id, String)).where(
+        Recording.tenant_id == Attempt.tenant_id, Recording.attempt_id == Attempt.id,
+    ).order_by(Recording.created_at.desc(), Recording.id).limit(1).correlate(Attempt).scalar_subquery()
     duration = case(
         (Attempt.agent_result["duration_unconfirmed"].as_boolean().is_(True), 0),
         (
@@ -101,6 +125,13 @@ def legacy_calls_query(p):
                 func.nullif(WidgetCall.crm_context["responsible_name"].as_string(), ""),
                 func.nullif(Attempt.route_snapshot["operator_name"].as_string(), ""), "",
             ).label("operator_name"),
+            func.coalesce(cast(Operator.id, String), Attempt.route_snapshot["operator_id"].as_string(), "").label("operator_id"),
+            func.coalesce(cast(Operator.user_id, String), "").label("operator_user_id"),
+            case((callback, customer_dialed | Attempt.bridged_at.is_not(None)),
+                 else_=dispatched | Attempt.external_id.is_not(None) | Attempt.status.in_(["accepted", "answered", "completed"])).label("customer_dialed"),
+            network_answered.label("network_answered"),
+            Attempt.bridged_at.is_not(None).label("operator_connected"),
+            func.coalesce(literal("/api/v2/recordings/") + recording_id, "").label("recording"),
         )
         .join(
             CampaignItem,
@@ -139,12 +170,23 @@ def legacy_calls_query(p):
             literal(""),
             InboundCall.duration_seconds,
             InboundCall.external_id,
+            func.coalesce(Operator.name, ""),
+            func.coalesce(cast(Operator.id, String), ""),
+            func.coalesce(cast(Operator.user_id, String), ""),
+            literal(True),
+            case((InboundCall.status.in_(["answered", "connected", "completed"]), True),
+                 (InboundCall.status.in_(_MISSED), False), else_=None),
+            InboundCallback.answered_at.is_not(None),
             literal(""),
         )
         .outerjoin(
             Contact,
             (Contact.id == InboundCall.contact_id) & (Contact.tenant_id == InboundCall.tenant_id),
         )
+        .outerjoin(InboundCallback, (InboundCallback.inbound_id == InboundCall.id)
+                   & (InboundCallback.tenant_id == InboundCall.tenant_id))
+        .outerjoin(Operator, (Operator.id == InboundCallback.operator_id)
+                   & (Operator.tenant_id == InboundCall.tenant_id))
         .where(InboundCall.tenant_id == p.tenant_id, ~InboundCall.hidden_from_journal)
     )
     historical = select(
@@ -169,6 +211,14 @@ def legacy_calls_query(p):
         HistoricalCall.duration_seconds,
         literal(""),
         literal(""),
+        literal(""),
+        literal(""),
+        literal(True),
+        case((HistoricalCall.duration_seconds > 0, True),
+             (HistoricalCall.status == "answered", True),
+             (HistoricalCall.status.in_(_MISSED), False), else_=cast(literal(None), Boolean)),
+        literal(False),
+        literal(""),
     ).where(HistoricalCall.tenant_id == p.tenant_id, ~HistoricalCall.hidden_from_journal)
     return union_all(current, incoming, historical).subquery("legacy_calls")
 
@@ -178,35 +228,79 @@ def call_row(row):
     item["campaign_id"] = item["campaign_id"] or 0
     item["duration_sec"] = max(0, int(item["duration_sec"] or 0))
     item["recording"] = item.get("recording", "")
+    answered = item.get("network_answered")
+    item["outcome"] = "reached" if answered is True else "not_reached" if answered is False else "unknown"
     return jsonable_encoder(item)
 
 
-def legacy_calls(
-    db, p, *, phone=None, limit=500, offset=0, only_campaigns=False, status="", campaign_id=None,
-    scope="all",
+def canonical_number(value):
+    digits = func.regexp_replace(value, "[^0-9]", "", "g")
+    return case((func.length(digits) == 11, func.right(digits, 10)), else_=digits)
+
+
+def filtered_calls(
+    rows, p, *, only_campaigns=False, status="", campaign_id=None, scope="all", direction="",
+    result_filter="", number="", pool_number="", operator_id=None, q="", route="",
+    from_date=None, to_date=None, db=None, recording_state="",
 ):
-    rows = legacy_calls_query(p)
+    """The same predicates serve the journal, full exports and analytics."""
     query = select(rows)
-    if phone:
-        query = query.where(rows.c.contact_phone == phone)
     if only_campaigns:
         query = query.where(rows.c.campaign_id != "")
     if status:
         query = query.where(or_(rows.c.status == status, rows.c.result == status))
     if campaign_id:
         query = query.where(rows.c.campaign_id == str(campaign_id))
+    if direction == "missed":
+        query = query.where(rows.c.direction == "in", rows.c.network_answered.is_(False))
+    elif direction:
+        query = query.where(rows.c.direction == direction)
+    if result_filter in {"reached", "not_reached", "unknown"}:
+        value = {"reached": True, "not_reached": False, "unknown": None}[result_filter]
+        query = query.where(rows.c.network_answered.is_(value))
+    elif result_filter:
+        query = query.where(func.lower(rows.c.result) == result_filter.lower())
+    if operator_id:
+        query = query.where(rows.c.operator_id == str(operator_id))
+    if number:
+        digits = "".join(c for c in number if c.isdigit())
+        if digits:
+            query = query.where(or_(
+                func.regexp_replace(rows.c.contact_phone, "[^0-9]", "", "g").contains(digits, autoescape=True),
+                canonical_number(rows.c.contact_phone) == (digits[-10:] if len(digits) == 11 else digits),
+            ))
+        else:
+            query = query.where(literal(False))
+    if pool_number:
+        digits = "".join(c for c in pool_number if c.isdigit())
+        query = query.where(canonical_number(rows.c.caller_id) == (digits[-10:] if len(digits) == 11 else digits))
+    if q:
+        query = query.where(or_(rows.c.contact_name.icontains(q, autoescape=True),
+                                rows.c.contact_phone.contains(q, autoescape=True),
+                                rows.c.caller_id.contains(q, autoescape=True)))
+    if route:
+        query = query.where(rows.c.provider == route)
+    if recording_state == "available":
+        query = query.where(rows.c.recording != "")
+    elif recording_state == "missing":
+        query = query.where(rows.c.recording == "")
     if scope == "external":
         query = query.where(rows.c.direction != "internal")
     elif scope == "internal":
         query = query.where(rows.c.direction == "internal")
     elif scope == "mine":
-        mine = (
-            select(Attempt.id)
-            .join(QueueEntry, (QueueEntry.attempt_id == Attempt.id) & (QueueEntry.tenant_id == Attempt.tenant_id))
-            .join(Operator, (Operator.id == QueueEntry.operator_id) & (Operator.tenant_id == Attempt.tenant_id))
-            .where(Attempt.tenant_id == p.tenant_id, Operator.user_id == p.user_id)
-        )
-        query = query.where(rows.c.source == "attempt", rows.c.id.in_(mine))
+        query = query.where(rows.c.operator_user_id == str(p.user_id))
+    if from_date or to_date:
+        _, _, _, start, end = _period(db, p, from_date, to_date)
+        query = query.where(rows.c.started_at >= start, rows.c.started_at < end)
+    return query
+
+
+def legacy_calls(db, p, *, phone=None, limit=500, offset=0, **filters):
+    rows = legacy_calls_query(p)
+    query = filtered_calls(rows, p, db=db, **filters)
+    if phone:
+        query = query.where(rows.c.contact_phone == phone)
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     return {
         "ok": True,
@@ -219,16 +313,28 @@ def legacy_calls(
         "total": total,
         "offset": offset,
         "limit": limit,
+        "timezone": db.get(Tenant, p.tenant_id).timezone,
     }
 
 
 class CallsFilter(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
     limit: int = Field(500, ge=1, le=2000)
     offset: int = Field(0, ge=0)
     only_campaigns: bool = False
     status: str = Field("", max_length=120)
     campaign_id: UUID | None = None
     scope: str = Field("all", pattern=r"^(all|external|internal|mine)$")
+    direction: str = Field("", pattern=r"^(|in|out|internal|missed)$")
+    result_filter: str = Field("", alias="result", max_length=120)
+    number: str = Field("", max_length=32)
+    pool_number: str = Field("", max_length=32)
+    operator_id: UUID | None = None
+    route: str = Field("", max_length=32)
+    q: str = Field("", max_length=120)
+    recording_state: str = Field("", pattern=r"^(|available|missing)$")
+    from_date: str | None = Field(None, alias="from")
+    to_date: str | None = Field(None, alias="to")
 
 
 @router.post("/calls")
@@ -238,19 +344,22 @@ def calls_post(data: CallsFilter = Body(default_factory=CallsFilter), p=Depends(
 
 @router.get("/calls")
 def calls_get(
-    limit: int = Query(500, ge=1, le=2000),
-    offset: int = Query(0, ge=0),
-    only_campaigns: bool = False,
-    status: str = Query("", max_length=120),
-    campaign_id: UUID | None = None,
-    scope: str = Query("all", pattern="^(all|external|internal|mine)$"),
+    data: Annotated[CallsFilter, Query()],
     p=Depends(principal),
     db=Depends(session),
 ):
-    return legacy_calls(
-        db, p, limit=limit, offset=offset, only_campaigns=only_campaigns,
-        status=status, campaign_id=campaign_id, scope=scope,
-    )
+    return legacy_calls(db, p, **data.model_dump())
+
+
+@router.get("/call-filter-options")
+def call_filter_options(p=Depends(principal), db=Depends(session)):
+    return jsonable_encoder({
+        "ok": True,
+        "operators": [dict(row._mapping) for row in db.execute(select(Operator.id, Operator.name)
+                      .where(Operator.tenant_id == p.tenant_id).order_by(Operator.name))],
+        "numbers": [dict(row._mapping) for row in db.execute(select(CallerNumber.id, CallerNumber.phone, CallerNumber.label)
+                    .where(CallerNumber.tenant_id == p.tenant_id).order_by(CallerNumber.phone))],
+    })
 
 
 @router.post("/calls/clear-non-campaign")
@@ -401,8 +510,8 @@ def timeline(call_id: UUID, p=Depends(principal), db=Depends(session)):
 
 
 @router.get("/recordings/{recording_id}")
-def recording(recording_id: UUID, p=Depends(principal), db=Depends(session)):
-    return api_calls.recording_download(recording_id=recording_id, p=p, db=db)
+def recording(recording_id: UUID, download: bool = False, p=Depends(principal), db=Depends(session)):
+    return api_calls.recording_download(recording_id=recording_id, download=download, p=p, db=db)
 
 
 @router.get("/calls/{call_id}/recording")
@@ -568,7 +677,8 @@ def reports(
 
 
 def _analytics_result(rows):
-    return func.lower(func.coalesce(func.nullif(rows.c.result, ""), rows.c.status))
+    return case((rows.c.network_answered.is_(True), "reached"),
+                (rows.c.network_answered.is_(False), "not_reached"), else_="unknown")
 
 
 def _analytics_direction(rows):
@@ -577,42 +687,19 @@ def _analytics_direction(rows):
 
 def _analytics_period(
     rows, p, start, end, *, direction="", route="", result_filter="", number="",
-    operator_id=None, campaign_id=None,
+    operator_id=None, campaign_id=None, pool_number="",
 ):
-    query = select(rows).where(rows.c.started_at >= start, rows.c.started_at < end)
-    direction_expr = _analytics_direction(rows)
-    result_expr = _analytics_result(rows)
-    if direction:
-        query = query.where(direction_expr == direction)
-    if route:
-        query = query.where(rows.c.provider == route)
-    if result_filter:
-        query = query.where(result_expr == result_filter)
-    if number:
-        query = query.where(or_(rows.c.contact_phone.contains(number), rows.c.caller_id.contains(number)))
-    if campaign_id:
-        query = query.where(rows.c.campaign_id == str(campaign_id))
-    if operator_id:
-        operator_attempts = (
-            select(Attempt.id)
-            .join(
-                QueueEntry,
-                (QueueEntry.attempt_id == Attempt.id) & (QueueEntry.tenant_id == Attempt.tenant_id),
-            )
-            .where(
-                Attempt.tenant_id == p.tenant_id,
-                QueueEntry.operator_id == operator_id,
-            )
-        )
-        query = query.where(rows.c.source == "attempt", rows.c.id.in_(operator_attempts))
+    query = filtered_calls(rows, p, direction=direction, route=route, result_filter=result_filter,
+                           number=number, operator_id=operator_id, campaign_id=campaign_id,
+                           pool_number=pool_number)
+    query = query.where(rows.c.started_at >= start, rows.c.started_at < end)
     return query.subquery("analytics_period")
 
 
 def _analytics_summary(db, period):
-    result = _analytics_result(period)
     direction = _analytics_direction(period)
-    success = result.in_(_SUCCESS)
-    missed = result.in_(_MISSED)
+    success = period.c.network_answered.is_(True)
+    missed = (direction == "in") & period.c.network_answered.is_(False)
     unique_phone = func.nullif(period.c.contact_phone, "")
     incoming_phone = case((direction == "in", unique_phone))
     missed_phone = case((missed, unique_phone))
@@ -636,12 +723,19 @@ def _analytics_summary(db, period):
     incoming = int(incoming or 0)
     unique_incoming = int(unique_incoming or 0)
     unique_missed = int(unique_missed or 0)
-    outgoing = total - incoming
+    outgoing = int(db.scalar(select(func.count()).select_from(period).where(direction == "out")) or 0)
+    not_reached = int(db.scalar(select(func.count()).select_from(period).where(period.c.network_answered.is_(False))) or 0)
+    connected = int(db.scalar(select(func.count()).select_from(period).where(period.c.operator_connected.is_(True))) or 0)
     return {
         "total": total,
         "successful": successful,
         "missed": missed_count,
-        "pending": max(0, total - successful - missed_count),
+        "pending": max(0, total - successful - not_reached),
+        "not_reached": not_reached,
+        "network_answers": successful,
+        "operator_connections": connected,
+        "network_answer_rate": round(100 * successful / total, 1) if total else 0,
+        "connection_rate": round(100 * connected / total, 1) if total else 0,
         "incoming": incoming,
         "outgoing": outgoing,
         "internal": int(db.scalar(
@@ -670,12 +764,14 @@ def _analytics_delta(current, previous):
 def analytics(
     from_date: str | None = Query(None, alias="from"),
     to_date: str | None = Query(None, alias="to"),
-    direction: str = Query("", pattern="^(|in|out|internal)$"),
+    direction: str = Query("", pattern="^(|in|out|internal|missed)$"),
     route: str = Query("", max_length=32),
     result_filter: str = Query("", alias="result", max_length=120),
     number: str = Query("", max_length=32),
     operator_id: UUID | None = Query(None),
     campaign_id: UUID | None = Query(None),
+    pool_number: str = Query("", max_length=32),
+    min_attempts: int = Query(10, ge=1, le=100000),
     p=Depends(principal), db=Depends(session),
 ):
     """MegaFon-style tenant analytics over every normalized ATS call source."""
@@ -683,21 +779,15 @@ def analytics(
     rows = legacy_calls_query(p)
     period = _analytics_period(
         rows, p, start, end, direction=direction, route=route, result_filter=result_filter.lower(),
-        number=number, operator_id=operator_id, campaign_id=campaign_id,
+        number=number, operator_id=operator_id, campaign_id=campaign_id, pool_number=pool_number,
     )
     local_started = func.timezone(str(timezone), period.c.started_at)
     result = _analytics_result(period)
     direction_expr = _analytics_direction(period)
-    success = result.in_(_SUCCESS)
-    missed = result.in_(_MISSED)
+    success = period.c.network_answered.is_(True)
+    missed = (direction_expr == "in") & period.c.network_answered.is_(False)
     month_expr = cast(func.date_trunc("month", local_started), Date)
     day_expr = cast(local_started, Date)
-    number_expr = func.coalesce(
-        func.nullif(case((direction_expr == "in", period.c.caller_id), else_=period.c.contact_phone), ""),
-        "—",
-    )
-    incoming_phone = case((direction_expr == "in", func.nullif(period.c.contact_phone, "")))
-    missed_phone = case((missed, func.nullif(period.c.contact_phone, "")))
 
     summary = _analytics_summary(db, period)
     span_days = (end_d - start_d).days + 1
@@ -708,7 +798,7 @@ def analytics(
         datetime.combine(previous_start_d, time.min, timezone),
         datetime.combine(previous_end_d + timedelta(days=1), time.min, timezone),
         direction=direction, route=route, result_filter=result_filter.lower(),
-        number=number, operator_id=operator_id, campaign_id=campaign_id,
+        number=number, operator_id=operator_id, campaign_id=campaign_id, pool_number=pool_number,
     )
     previous = _analytics_summary(db, previous_period)
 
@@ -778,17 +868,48 @@ def analytics(
         row["minutes"] = round(float(row.get("duration_seconds") or 0) / 60, 1)
         days.append(row)
 
-    number_rows = db.execute(
+    outgoing_dialed = (direction_expr == "out") & period.c.customer_dialed.is_(True)
+    number_query = (
         select(
-            number_expr.label("number"), func.count().label("calls"),
-            func.count().filter(success).label("successful"),
-            func.count().filter(direction_expr == "in").label("incoming"),
-            func.count().filter(missed).label("missed"),
-            func.count(func.distinct(incoming_phone)).label("unique_incoming"),
-            func.count(func.distinct(missed_phone)).label("unique_missed"),
+            CallerNumber.id, CallerNumber.phone.label("number"), CallerNumber.label,
+            CallerNumber.enabled, CallerNumber.quarantined,
+            func.count(period.c.id).label("calls"),
+            func.count(period.c.id).filter(outgoing_dialed).label("outgoing_attempts"),
+            func.count(period.c.id).filter(outgoing_dialed & success).label("network_answers"),
+            func.count(period.c.id).filter(outgoing_dialed & period.c.network_answered.is_(False)).label("no_answers"),
+            func.count(period.c.id).filter(outgoing_dialed & period.c.network_answered.is_(None)).label("unknown_outcomes"),
+            func.count(period.c.id).filter(outgoing_dialed & period.c.operator_connected.is_(True)).label("operator_connections"),
+            func.count(period.c.id).filter(direction_expr == "in").label("incoming"),
+            func.count(period.c.id).filter(missed).label("missed"),
             func.coalesce(func.sum(period.c.duration_sec), 0).label("duration_seconds"),
-        ).select_from(period).group_by(number_expr).order_by(func.count().desc()).limit(500)
-    ).all()
+        ).select_from(CallerNumber).outerjoin(period,
+            (canonical_number(CallerNumber.phone) == canonical_number(period.c.caller_id))
+            & period.c.direction.in_(["in", "out"]))
+        .where(CallerNumber.tenant_id == p.tenant_id)
+        .group_by(CallerNumber.id, CallerNumber.phone, CallerNumber.label, CallerNumber.enabled, CallerNumber.quarantined)
+    )
+    if route:
+        number_query = number_query.where(CallerNumber.provider == route)
+    if pool_number:
+        digits = "".join(c for c in pool_number if c.isdigit())
+        number_query = number_query.where(canonical_number(CallerNumber.phone) == (digits[-10:] if len(digits) == 11 else digits))
+    number_rows = []
+    for row in db.execute(number_query):
+        item = dict(row._mapping)
+        attempts = item["outgoing_attempts"]
+        item["answer_rate"] = round(100 * item["network_answers"] / attempts, 1) if attempts else 0
+        item["connection_rate"] = round(100 * item["operator_connections"] / attempts, 1) if attempts else 0
+        item["eligible_for_best"] = attempts >= min_attempts
+        number_rows.append(item)
+    number_rows.sort(key=lambda row: (not row["eligible_for_best"], -row["network_answers"] / row["outgoing_attempts"] if row["outgoing_attempts"] else 1,
+                                     -row["outgoing_attempts"], row["number"]))
+    eligible = [row for row in number_rows if row["eligible_for_best"]]
+    best_number = eligible[0] if eligible else None
+    for row in number_rows:
+        row["is_best"] = best_number is not None and row["id"] == best_number["id"]
+    pool_attempts = sum(row["outgoing_attempts"] for row in number_rows)
+    pool_answers = sum(row["network_answers"] for row in number_rows)
+    pool_connections = sum(row["operator_connections"] for row in number_rows)
 
     hour_expr = cast(extract("hour", local_started), Integer)
     dow_expr = cast(extract("dow", local_started), Integer)
@@ -819,61 +940,30 @@ def analytics(
     hour_totals = [sum(item["calls"] for item in heatmap_rows if item["hour"] == hour) for hour in range(24)]
 
     employee_rows = []
-    if direction != "in" and direction != "internal":
-        employee_result = func.lower(func.coalesce(func.nullif(Attempt.result, ""), Attempt.status))
-        talk_duration = case(
-            (Attempt.answered_at.is_not(None) & Attempt.ended_at.is_not(None),
-             func.greatest(0, extract("epoch", func.coalesce(Attempt.bridge_ended_at, Attempt.ended_at) - Attempt.answered_at))),
-            else_=0,
-        )
-        employee_query = (
-            select(
-                Operator.id.label("id"), Operator.name, Operator.extension,
-                func.count(Attempt.id).label("calls"),
-                func.count(Attempt.id).filter(employee_result.in_(_SUCCESS)).label("successful"),
-                func.coalesce(func.sum(talk_duration), 0).label("duration_seconds"),
-            ).select_from(Attempt)
-            .join(QueueEntry, (QueueEntry.attempt_id == Attempt.id) & (QueueEntry.tenant_id == Attempt.tenant_id))
-            .join(Operator, (Operator.id == QueueEntry.operator_id) & (Operator.tenant_id == Attempt.tenant_id))
-            .where(Attempt.tenant_id == p.tenant_id, Attempt.created_at >= start, Attempt.created_at < end)
-            .group_by(Operator.id, Operator.name, Operator.extension)
-            .order_by(func.count(Attempt.id).desc()).limit(200)
-        )
-        if route:
-            employee_query = employee_query.where(Attempt.route == route)
-        if result_filter:
-            employee_query = employee_query.where(employee_result == result_filter.lower())
-        if number:
-            employee_query = employee_query.where(Attempt.phone.contains(number))
-        if operator_id:
-            employee_query = employee_query.where(QueueEntry.operator_id == operator_id)
-        if campaign_id:
-            employee_query = employee_query.where(Attempt.item_id.in_(
-                select(CampaignItem.id).where(CampaignItem.tenant_id == p.tenant_id,
-                                               CampaignItem.campaign_id == campaign_id)
-            ))
-        rows = db.execute(employee_query).all()
-        total_days = max(1, span_days)
-        for rank, row in enumerate(rows, 1):
-            calls = int(row.calls or 0)
-            successful_calls = int(row.successful or 0)
-            seconds = int(row.duration_seconds or 0)
-            employee_rows.append({
-                "rank": rank, "id": row.id, "name": row.name or "Без имени",
-                "extension": row.extension or "—", "calls": calls,
-                "total_successful": successful_calls, "incoming_successful": 0,
-                "outgoing_successful": successful_calls, "calls_per_day": round(calls / total_days, 1),
-                "calls_per_hour": round(calls / (total_days * 24), 2),
-                "duration_seconds": seconds, "average_duration_seconds": round(seconds / calls, 1) if calls else 0,
-                "load_percent": round(100 * seconds / (total_days * 8 * 3600), 1),
-            })
+    employee_query = select(
+        period.c.operator_id.label("id"), period.c.operator_name.label("name"),
+        func.count().label("calls"), func.count().filter(success).label("successful"),
+        func.count().filter(success & (direction_expr == "in")).label("incoming_successful"),
+        func.count().filter(success & (direction_expr == "out")).label("outgoing_successful"),
+        func.coalesce(func.sum(period.c.duration_sec), 0).label("duration_seconds"),
+    ).where(period.c.operator_id != "").group_by(period.c.operator_id, period.c.operator_name).order_by(func.count().desc())
+    for rank, row in enumerate(db.execute(employee_query), 1):
+        count, seconds = int(row.calls), int(row.duration_seconds)
+        employee_rows.append({
+            "rank": rank, "id": row.id, "name": row.name or "Без имени", "extension": "—",
+            "calls": count, "total_successful": int(row.successful),
+            "incoming_successful": int(row.incoming_successful), "outgoing_successful": int(row.outgoing_successful),
+            "calls_per_day": round(count / span_days, 1), "calls_per_hour": round(count / (span_days * 24), 2),
+            "duration_seconds": seconds, "average_duration_seconds": round(seconds / count, 1) if count else 0,
+            "load_percent": round(100 * seconds / (span_days * 8 * 3600), 1),
+        })
     average_calls = round(sum(row["calls"] for row in employee_rows) / len(employee_rows), 1) if employee_rows else 0
     for row in employee_rows:
         row["above_average"] = row["calls"] > average_calls
     average_employee = {
         "name": "Средний сотрудник", "calls": round(average_calls),
         "total_successful": round(sum(row["total_successful"] for row in employee_rows) / len(employee_rows)) if employee_rows else 0,
-        "incoming_successful": 0,
+        "incoming_successful": round(sum(row["incoming_successful"] for row in employee_rows) / len(employee_rows)) if employee_rows else 0,
         "outgoing_successful": round(sum(row["outgoing_successful"] for row in employee_rows) / len(employee_rows)) if employee_rows else 0,
         "calls_per_day": round(sum(row["calls_per_day"] for row in employee_rows) / len(employee_rows), 1) if employee_rows else 0,
         "calls_per_hour": round(sum(row["calls_per_hour"] for row in employee_rows) / len(employee_rows), 2) if employee_rows else 0,
@@ -884,7 +974,7 @@ def analytics(
         "ok": True,
         "period": {"from": start_d, "to": end_d, "days": span_days, "timezone": str(timezone)},
         "filters": {"direction": direction, "route": route, "result": result_filter, "number": number,
-                    "operator_id": operator_id, "campaign_id": campaign_id},
+                    "operator_id": operator_id, "campaign_id": campaign_id, "pool_number": pool_number, "min_attempts": min_attempts},
         "summary": summary,
         "previous": {"period": {"from": previous_start_d, "to": previous_end_d}, "summary": previous,
                       "delta_percent": _analytics_delta(summary, previous)},
@@ -896,7 +986,13 @@ def analytics(
             .select_from(period).group_by(direction_expr, month_expr).order_by(month_expr, direction_expr)
         ).all()],
         "by_result": [dict(row._mapping) for row in result_rows],
-        "by_number": [dict(row._mapping) for row in number_rows],
+        "by_number": number_rows,
+        "best_number": best_number,
+        "pool_summary": {"numbers": len(number_rows), "outgoing_attempts": pool_attempts,
+                         "network_answers": pool_answers, "operator_connections": pool_connections,
+                         "answer_rate": round(100 * pool_answers / pool_attempts, 1) if pool_attempts else 0,
+                         "connection_rate": round(100 * pool_connections / pool_attempts, 1) if pool_attempts else 0,
+                         "min_attempts": min_attempts},
         "by_day": days,
         "by_hour": heatmap_rows,
         "hour_summary": {"weekday_totals": weekday_totals, "hour_totals": hour_totals,
@@ -908,32 +1004,47 @@ def analytics(
 
 
 @router.get("/export/analytics.csv")
+@router.get("/export/analytics.xlsx")
 def export_analytics(
+    request: Request,
     from_date: str | None = Query(None, alias="from"),
     to_date: str | None = Query(None, alias="to"),
-    direction: str = Query("", pattern="^(|in|out|internal)$"),
+    direction: str = Query("", pattern="^(|in|out|internal|missed)$"),
     route: str = Query("", max_length=32),
     result_filter: str = Query("", alias="result", max_length=120),
     number: str = Query("", max_length=32),
     operator_id: UUID | None = Query(None), campaign_id: UUID | None = Query(None),
+    pool_number: str = Query("", max_length=32), min_attempts: int = Query(10, ge=1, le=100000),
     p=Depends(admin), db=Depends(session),
 ):
     report = analytics(
-        from_date, to_date, direction, route, result_filter, number, operator_id, campaign_id, p, db,
+        from_date=from_date, to_date=to_date, direction=direction, route=route, result_filter=result_filter,
+        number=number, operator_id=operator_id, campaign_id=campaign_id, pool_number=pool_number,
+        min_attempts=min_attempts, p=p, db=db,
     )
     sections = [
         ("По месяцам", ["month", "calls", "successful", "missed", "incoming", "outgoing", "minutes"], report["by_month"]),
         ("По направлениям", ["direction", "calls", "successful", "missed", "duration_seconds"], report["by_direction"]),
         ("Рейтинг сотрудников", ["rank", "name", "extension", "calls", "total_successful", "calls_per_day", "calls_per_hour", "load_percent"], report["by_employee"]),
-        ("По номерам", ["number", "incoming", "missed", "unique_incoming", "unique_missed", "calls"], report["by_number"]),
+        ("Номера пула", ["number", "outgoing_attempts", "network_answers", "answer_rate", "operator_connections", "connection_rate", "no_answers", "unknown_outcomes", "incoming", "missed", "eligible_for_best", "is_best"], report["by_number"]),
         ("Нагрузка по часам", ["weekday", "hour", "calls", "incoming", "outgoing", "successful", "missed"], report["by_hour"]),
     ]
+    if request.url.path.endswith(".xlsx"):
+        sheets = [(title, headers, [[item.get(key, "") for key in headers] for item in items])
+                  for title, headers, items in sections]
+        content = xlsx_document(sheets)
+        audit(db, p, "export.analytics.xlsx")
+        db.commit()
+        return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="analytics.xlsx"'})
     csv_rows = []
     for title, headers, items in sections:
         csv_rows.append([title] + headers)
         csv_rows.extend([[title] + [item.get(key, "") for key in headers] for item in items])
         csv_rows.append([])
-    content = csv_document(["section", "metric", "value", "value_2", "value_3", "value_4", "value_5", "value_6", "value_7"], csv_rows)
+    width = max(len(headers) + 1 for _, headers, _ in sections)
+    content = csv_document(["section"] + [f"value_{i}" for i in range(1, width)],
+                           (row + [""] * (width - len(row)) for row in csv_rows))
     audit(db, p, "export.analytics.csv")
     db.commit()
     return Response(content, media_type="text/csv; charset=utf-8",
@@ -941,20 +1052,30 @@ def export_analytics(
 
 
 @router.get("/export/calls.csv")
-def export_calls(p=Depends(admin), db=Depends(session)):
+@router.get("/export/calls.xlsx")
+def export_calls(request: Request, data: Annotated[CallsFilter, Query()], p=Depends(admin), db=Depends(session)):
     rows = legacy_calls_query(p)
-    query = select(rows).order_by(rows.c.started_at.desc(), rows.c.id).limit(100000)
-    content = csv_document(
-        ["id", "started_at", "ended_at", "name", "phone", "caller_id", "campaign_id",
-         "direction", "result", "detail", "duration_sec", "recording", "operator_name"],
-        ([r.id, r.started_at, r.ended_at or "", r.contact_name, r.contact_phone, r.caller_id,
-          r.campaign_id or 0, r.direction, r.result, r.detail, int(r.duration_sec or 0), "", r.operator_name]
-         for r in db.execute(query.execution_options(yield_per=1000))),
-    )
-    audit(db, p, "export.calls.csv")
+    filters = data.model_dump(exclude={"limit", "offset"})
+    query = filtered_calls(rows, p, db=db, **filters)
+    count = db.scalar(select(func.count()).select_from(query.subquery()))
+    if count > 100000:
+        raise Problem(413, "export_limit_narrow_filters")
+    query = query.order_by(rows.c.started_at.desc(), rows.c.id)
+    headers = ["id", "started_at", "ended_at", "name", "phone", "caller_id", "campaign_id",
+               "direction", "result", "detail", "duration_sec", "recording", "operator_name",
+               "outcome", "network_answered", "operator_connected"]
+    values = ([str(r.id), r.started_at, r.ended_at or "", r.contact_name, r.contact_phone, r.caller_id,
+               r.campaign_id or 0, r.direction, r.result, r.detail, int(r.duration_sec or 0), r.recording, r.operator_name,
+               "reached" if r.network_answered is True else "not_reached" if r.network_answered is False else "unknown",
+               r.network_answered, r.operator_connected]
+              for r in db.execute(query.execution_options(yield_per=1000)))
+    excel = request.url.path.endswith(".xlsx")
+    content = xlsx_document([("Журнал звонков", headers, values)]) if excel else csv_document(headers, values)
+    extension = "xlsx" if excel else "csv"
+    audit(db, p, f"export.calls.{extension}")
     db.commit()
-    return Response(content, media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": 'attachment; filename="calls.csv"'})
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if excel else "text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="calls.{extension}"'})
 
 
 def _event_category(action):

@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     media_enabled: bool = False
     media_dir: str = "/var/lib/ats-beta-media"
     asterisk_recordings_dir: str = "/var/spool/asterisk/monitor/ats-beta"
+    recording_max_file_mb: int = Field(default=256, ge=10, le=2048)
     connection_encryption_key: SecretStr = SecretStr("")
     events_enabled: bool = True
 

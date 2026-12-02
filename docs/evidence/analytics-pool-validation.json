@@ -1,0 +1,54 @@
+{
+  "recorded_date": "2026-12-02",
+  "base_revision": "c19164d",
+  "backend": {
+    "command": "pytest --junitxml=artifacts/analytics-backend-tests.xml --tb=short",
+    "database": "Disposable local PostgreSQL; no production data",
+    "tests": 388,
+    "failures": 0,
+    "skipped": 0,
+    "duration_seconds": 102.284,
+    "warnings": "One existing Starlette/httpx deprecation warning"
+  },
+  "frontend": {
+    "command": "npm --prefix frontend test",
+    "test_files": 11,
+    "tests": 72,
+    "failures": 0,
+    "production_build": "passed"
+  },
+  "static_checks": {
+    "ruff_check_src_tests_scripts_migrations": "passed",
+    "git_diff_check": "passed"
+  },
+  "chromium": {
+    "result": "passed",
+    "scope": "Actual built React frontend, FastAPI, disposable PostgreSQL and a generated WAV file; authenticated Chromium session",
+    "scenarios": [
+      "Reports rank only tenant-owned caller pool numbers, not customer phone numbers",
+      "Best number respects minimum sample size",
+      "Journal recording-presence filter displays the saved recording",
+      "Protected WAV playback advances currentTime",
+      "Pause, seek and download link work",
+      "No page JavaScript errors"
+    ],
+    "pstn_calls": false
+  },
+  "regressions_covered": [
+    "Identical journal GET/POST, CSV and XLSX filters, including organization timezone",
+    "Exports cover all filtered rows, not just the visible page",
+    "Excel autofilters and literal untrusted text cells",
+    "Tenant isolation for filter options, analytics and recording files",
+    "Customer-leg network answers exclude manager-only callback answers",
+    "Caller-pool ASR uses sums of answers and attempts",
+    "Unknown outcomes stay separate from confirmed no-answer outcomes",
+    "Authenticated recording streaming, HTTP Range and attachment download",
+    "Automatic attachment of an 11 MiB WAV above the old 10 MiB limit",
+    "Background journal refresh preserves the active player",
+    "Playing another saved recording does not pause WebRTC audio"
+  ],
+  "schema_migration": "No new migration; existing head 0017",
+  "recording_availability": "Playback requires an attached Recording and an available file; incoming calls without an attached file are explicitly marked as missing",
+  "production_deployment": "Not performed; user will update VPS from main",
+  "amo_widget_update_required": false
+}

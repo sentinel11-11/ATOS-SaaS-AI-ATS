@@ -68,7 +68,7 @@ def attach_recordings(factory):
         if not source.is_file() or source.is_symlink():
             continue
         stat = source.stat()
-        if stat.st_size > 10 * 1024 * 1024 or time.time() - stat.st_mtime < 10:
+        if stat.st_size > config.recording_max_file_mb * 1024 * 1024 or time.time() - stat.st_mtime < 10:
             continue
         with source.open("rb") as stream:
             header = stream.read(12)

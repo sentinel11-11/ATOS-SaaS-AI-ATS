@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Clock, Phone, Radio, Shield } from 'lucide-react';
 import { api } from '../api';
 import Modal from './Modal';
+import RecordingPlayer from './RecordingPlayer';
 
 const REASON_MESSAGES = {
   ami_endpoint_unavailable: 'Asterisk отклонил проверку PJSIP endpoint выбранного А-номера. Проверьте alias mcm-cli и право AMI system.',
@@ -79,6 +80,11 @@ export default function TimelineModal({ callId, onClose }) {
               <span className="text-dim block">Длительность</span>
               <span className="font-semibold text-white">{call.duration_sec ? `${Math.round(call.duration_sec)} с` : '—'}</span>
             </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#081221] border border-line">
+            <span className="font-bold text-white block mb-3">Записи разговора</span>
+            {data.recordings?.length ? data.recordings.map((recording) => <div key={recording.id} className="mb-3"><RecordingPlayer source={recording.url} /></div>) : <RecordingPlayer source={call.recording} />}
           </div>
 
           {failureReason && (

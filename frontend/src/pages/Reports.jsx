@@ -13,10 +13,12 @@ import {
   Users,
 } from 'lucide-react';
 import { api, openWithTicket } from '../api';
+import CallFilterFields, { callFilterParams, initialCallFilters } from '../components/CallFilterFields';
 
 const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const DIRECTION_NAMES = { in: 'Входящие', out: 'Исходящие', internal: 'Внутренние' };
 const RESULT_NAMES = {
+  reached: 'Дозвон — ответ сети', not_reached: 'Не дозвон', unknown: 'Ожидание / неизвестно',
   completed: 'Успешно', done_ok: 'Успешно', operator_ok: 'Успешно', done_agent: 'Успешно', answered: 'Отвечен',
   missed: 'Пропущен', failed: 'Неуспешный', busy: 'Занято', no_answer: 'Нет ответа',
   canceled: 'Отменён', cancelled: 'Отменён', not_available: 'Недоступен',
@@ -95,7 +97,7 @@ function DirectionPill({ direction }) {
   return <span className={`inline-flex px-2 py-1 rounded-md text-[11px] font-semibold ${color}`}>{DIRECTION_NAMES[direction] || direction}</span>;
 }
 
-function AnalyticsFilters({ range, setRange, periodKind, setPeriodKind, draftFilters, setDraftFilters, onApply, loading }) {
+function AnalyticsFilters({ range, setRange, periodKind, setPeriodKind, draftFilters, setDraftFilters, onApply, loading, options }) {
   const choosePeriod = (kind) => {
     setPeriodKind(kind);
     if (kind !== 'custom') setRange(rangeFor(kind));
@@ -121,10 +123,8 @@ function AnalyticsFilters({ range, setRange, periodKind, setPeriodKind, draftFil
           До
           <input type="date" value={range.to} onChange={(event) => { setPeriodKind('custom'); setRange((current) => ({ ...current, to: event.target.value })); }} className="bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white" />
         </label>
-        <select value={draftFilters.direction} onChange={(event) => setDraftFilters((current) => ({ ...current, direction: event.target.value }))} className="bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white">
-          <option value="">Все направления</option><option value="in">Входящие</option><option value="out">Исходящие</option><option value="internal">Внутренние</option>
-        </select>
-        <input value={draftFilters.number} onChange={(event) => setDraftFilters((current) => ({ ...current, number: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Enter') onApply(); }} placeholder="Номер абонента" className="bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white placeholder:text-dim" />
+        <CallFilterFields value={draftFilters} onChange={setDraftFilters} options={options} customer={false} />
+        <label className="text-[11px] text-muted flex flex-col gap-1">Минимум попыток для сравнения<input type="number" min="1" max="100000" value={draftFilters.min_attempts} onChange={(event) => setDraftFilters((current) => ({...current, min_attempts: event.target.value}))} className="bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white w-28" /></label>
         <button onClick={onApply} className="px-3 py-2 rounded-lg bg-acc hover:bg-acc2 text-white text-xs font-semibold flex items-center gap-1.5">
           {loading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Filter className="w-3.5 h-3.5" />} Применить
         </button>
@@ -178,13 +178,24 @@ function EmployeeReport({ report }) {
   );
 }
 
-function NumberReport({ report, selectedNumbers, setSelectedNumbers }) {
+function NumberReport({ report }) {
   const rows = report.by_number || [];
-  const allSelected = rows.length > 0 && rows.every((row) => selectedNumbers.has(row.number));
-  const toggle = (value) => setSelectedNumbers((current) => { const next = new Set(current); if (next.has(value)) next.delete(value); else next.add(value); return next; });
-  return (
-    <div className="overflow-x-auto"><SectionTitle action={selectedNumbers.size ? <span className="text-[11px] text-acc2">Выбрано: {selectedNumbers.size}</span> : null}>Статистика по номерам</SectionTitle>{!rows.length ? <Empty /> : <table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-muted"><th className="py-2 w-10"><input type="checkbox" checked={allSelected} onChange={() => setSelectedNumbers(allSelected ? new Set() : new Set(rows.map((row) => row.number)))} /></th><th>Номер</th><th>Входящие</th><th>Пропущенные</th><th>Уникальных входящих</th><th>Уникальных пропущенных</th><th>Успешных</th><th>Минуты</th></tr></thead><tbody>{rows.map((row) => <tr key={row.number} className="border-b border-line/40"><td className="py-3"><input type="checkbox" checked={selectedNumbers.has(row.number)} onChange={() => toggle(row.number)} /></td><td className="font-mono text-white font-semibold">{row.number === '—' ? 'Не определён' : row.number}</td><td className="text-cy">{number(row.incoming)}</td><td className="text-bad">{number(row.missed)}</td><td>{number(row.unique_incoming)}</td><td>{number(row.unique_missed)}</td><td className="text-ok">{number(row.successful)}</td><td>{number(asNumber(row.duration_seconds) / 60, 1)}</td></tr>)}</tbody></table>}</div>
-  );
+  const pool = report.pool_summary || {};
+  const best = report.best_number;
+  return <div className="space-y-5">
+    <SectionTitle>Статистика по номерам пула</SectionTitle>
+    <div className="grid md:grid-cols-3 gap-3">
+      <div className="rounded-xl bg-[#0b1728] border border-line p-4"><div className="text-xs text-muted">Лучший номер по ответам сети</div><div className="text-lg text-white font-bold mt-2">{best?.number || 'Недостаточно данных'}</div><div className="text-xs text-muted mt-1">{best ? `${number(best.answer_rate,1)}% · ${number(best.network_answers)} ответов / ${number(best.outgoing_attempts)} попыток` : `Нужно минимум ${pool.min_attempts || 10} исходящих попыток на номер`}</div></div>
+      <Kpi label="Ответы сети по пулу (ASR)" value={`${number(pool.answer_rate,1)}%`} hint={`${number(pool.network_answers)} ответов / ${number(pool.outgoing_attempts)} исходящих попыток`} color="text-ok" />
+      <Kpi label="Соединения с оператором" value={`${number(pool.connection_rate,1)}%`} hint={`${number(pool.operator_connections)} подтверждено / ${number(pool.outgoing_attempts)} исходящих попыток`} color="text-cy" />
+    </div>
+    <p className="text-xs text-dim">Дозвон = ответ клиентского плеча. Ответ телефона менеджера не учитывается. Ответ сети может быть автоответчиком. Сравнение номеров показывает результат выбранного периода.</p>
+    {!rows.length ? <Empty>В пуле нет номеров для выбранных условий</Empty> : <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-muted">{['А-номер из пула','Состояние','Исходящие попытки','Ответы сети','Дозвон, %','Соединения с оператором','Конверсия в соединение, %','Нет ответа','Ожидание / неизвестно','Входящие','Пропущенные входящие'].map((label) => <th key={label} className="py-2 pr-3">{label}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.id || row.number} className={`border-b border-line/40 ${best?.number === row.number ? 'bg-ok/5' : ''}`}>
+      <td className="py-3 pr-3 font-mono text-white">{row.number}{best?.number === row.number && <span className="block font-sans text-ok text-[10px]">Лучший за период</span>}</td>
+      <td className="pr-3 text-muted">{row.quarantined ? 'Карантин' : row.enabled ? 'Включён' : 'Отключён'}</td>
+      <td>{number(row.outgoing_attempts)}</td><td>{number(row.network_answers)}</td><td className="text-ok">{number(row.answer_rate,1)}%</td><td>{number(row.operator_connections)}</td><td>{number(row.connection_rate,1)}%</td><td>{number(row.no_answers)}</td><td>{number(row.unknown_outcomes)}</td><td>{number(row.incoming)}</td><td className="text-bad">{number(row.missed)}</td>
+    </tr>)}</tbody></table></div>}
+  </div>;
 }
 
 function HourReport({ report }) {
@@ -204,22 +215,25 @@ export default function Reports({ addToast, refreshKey }) {
   const [range, setRange] = useState(() => rangeFor('month'));
   const [periodKind, setPeriodKind] = useState('month');
   const [activeTab, setActiveTab] = useState('count');
-  const [draftFilters, setDraftFilters] = useState({ direction: '', number: '' });
-  const [filters, setFilters] = useState({ direction: '', number: '' });
+  const [draftFilters, setDraftFilters] = useState({ ...initialCallFilters, min_attempts: 10 });
+  const [filters, setFilters] = useState({ ...initialCallFilters, min_attempts: 10 });
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [selectedNumbers, setSelectedNumbers] = useState(new Set());
+  const [options, setOptions] = useState({});
+  useEffect(() => {
+    let active = true;
+    api('/call-filter-options', {cache:false}).then((result) => {if(active && result?.ok)setOptions(result);});
+    return () => {active=false;};
+  }, [refreshKey]);
 
   useEffect(() => {
     let active = true;
     const load = async () => {
       setLoading(true);
       setError('');
-      const params = new URLSearchParams({ from: range.from, to: range.to });
-      if (filters.direction) params.set('direction', filters.direction);
-      if (filters.number) params.set('number', filters.number);
-      const result = await api(`/analytics?${params.toString()}`);
+      const params = callFilterParams({...filters, from:range.from, to:range.to});
+      const result = await api(`/analytics?${params.toString()}`, {cache:false});
       if (!active) return;
       if (result?.ok) setReport(result);
       else { setError(result?.error || 'Не удалось загрузить аналитику'); addToast?.(`Не удалось загрузить аналитику: ${result?.error || 'ошибка сервера'}`, 'err'); }
@@ -227,27 +241,25 @@ export default function Reports({ addToast, refreshKey }) {
     };
     load();
     return () => { active = false; };
-  }, [addToast, filters.direction, filters.number, range.from, range.to, refreshKey]);
+  }, [addToast, filters, range.from, range.to, refreshKey]);
 
   const exportUrl = useMemo(() => {
-    const params = new URLSearchParams({ from: range.from, to: range.to });
-    if (filters.direction) params.set('direction', filters.direction);
-    if (filters.number) params.set('number', filters.number);
+    const params = callFilterParams({...filters, from:range.from, to:range.to});
     return `/api/v2/export/analytics.csv?${params.toString()}`;
-  }, [filters.direction, filters.number, range.from, range.to]);
+  }, [filters, range.from, range.to]);
   const summary = report?.summary || {};
   const delta = report?.previous?.delta_percent || {};
   const periodText = report?.period ? `${report.period.from} — ${report.period.to}` : `${range.from} — ${range.to}`;
 
   return (
     <div className="flex flex-col gap-5 animate-in fade-in duration-200">
-      <div className="flex items-start justify-between gap-3 flex-wrap"><div><h1 className="text-xl font-bold text-white">Статистика и аналитика звонков</h1><p className="text-xs text-muted mt-1">Период: {periodText} · {report?.period?.timezone || 'часовой пояс организации'}</p></div><button onClick={() => openWithTicket(exportUrl)} className="px-3.5 py-2 rounded-xl bg-line/60 hover:bg-line font-semibold text-xs text-white flex items-center gap-1.5"><Download className="w-4 h-4" /> Экспорт аналитики CSV</button></div>
-      <AnalyticsFilters range={range} setRange={setRange} periodKind={periodKind} setPeriodKind={setPeriodKind} draftFilters={draftFilters} setDraftFilters={setDraftFilters} onApply={() => setFilters(draftFilters)} loading={loading} />
+      <div className="flex items-start justify-between gap-3 flex-wrap"><div><h1 className="text-xl font-bold text-white">Статистика и аналитика звонков</h1><p className="text-xs text-muted mt-1">Период: {periodText} · {report?.period?.timezone || 'часовой пояс организации'}</p></div><button disabled={loading || !!error} onClick={() => openWithTicket(exportUrl)} className="px-3.5 py-2 rounded-xl bg-line/60 hover:bg-line font-semibold text-xs text-white flex items-center gap-1.5"><Download className="w-4 h-4" /> Экспорт аналитики CSV</button><button disabled={loading || !!error} onClick={() => openWithTicket(exportUrl.replace("analytics.csv", "analytics.xlsx"))} className="px-3.5 py-2 rounded-xl bg-line/60 text-xs text-white">Экспорт Excel</button></div>
+      <AnalyticsFilters range={range} setRange={setRange} periodKind={periodKind} setPeriodKind={setPeriodKind} draftFilters={draftFilters} setDraftFilters={setDraftFilters} onApply={() => setFilters({...draftFilters})} loading={loading} options={options} />
       {error && <div className="rounded-xl border border-bad/30 bg-bad/10 text-bad text-xs px-4 py-3">{error}</div>}
       {loading && !report ? <div className="text-center py-16 text-muted"><RefreshCw className="w-5 h-5 animate-spin mx-auto mb-3" />Загрузка аналитики...</div> : report && <>
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3"><Kpi label="Всего звонков" value={number(summary.total)} delta={delta.total} /><Kpi label="Успешных" value={number(summary.successful)} hint={`${number(summary.answer_rate, 1)}% дозвона`} color="text-ok" delta={delta.successful} /><Kpi label="Пропущенных" value={number(summary.missed)} color="text-bad" delta={delta.missed} /><Kpi label="Входящих" value={number(summary.incoming)} color="text-cy" /><Kpi label="Исходящих" value={number(summary.outgoing)} color="text-acc2" /><Kpi label="Уникальных номеров" value={number(summary.unique_numbers)} color="text-warn" delta={delta.unique_numbers} /></div>
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3"><Kpi label="Всего звонков" value={number(summary.total)} delta={delta.total} /><Kpi label="Ответов сети" value={number(summary.network_answers)} hint={`${number(summary.network_answer_rate, 1)}% от всех вызовов`} color="text-ok" delta={delta.successful} /><Kpi label="Пропущенных входящих" value={number(summary.missed)} color="text-bad" delta={delta.missed} /><Kpi label="Входящих" value={number(summary.incoming)} color="text-cy" /><Kpi label="Исходящих" value={number(summary.outgoing)} color="text-acc2" /><Kpi label="Номеров в пуле" value={number(report.pool_summary?.numbers)} color="text-warn" /></div>
         <div className="flex gap-1 overflow-x-auto border-b border-line">{TABS.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setActiveTab(id)} className={`px-4 py-3 text-xs font-semibold whitespace-nowrap flex items-center gap-2 border-b-2 transition-colors ${activeTab === id ? 'text-acc2 border-acc2' : 'text-muted border-transparent hover:text-white'}`}><Icon className="w-4 h-4" /> {label}</button>)}</div>
-        <div className="glass-panel p-5 md:p-6 rounded-2xl">{activeTab === 'count' && <CountReport report={report} />}{activeTab === 'direction' && <DirectionReport report={report} />}{activeTab === 'employees' && <EmployeeReport report={report} />}{activeTab === 'numbers' && <NumberReport report={report} selectedNumbers={selectedNumbers} setSelectedNumbers={setSelectedNumbers} />}{activeTab === 'hours' && <HourReport report={report} />}</div>
+        <div className="glass-panel p-5 md:p-6 rounded-2xl">{activeTab === 'count' && <CountReport report={report} />}{activeTab === 'direction' && <DirectionReport report={report} />}{activeTab === 'employees' && <EmployeeReport report={report} />}{activeTab === 'numbers' && <NumberReport report={report} />}{activeTab === 'hours' && <HourReport report={report} />}</div>
         <div className="flex items-center gap-2 text-[11px] text-dim"><CheckCircle2 className="w-3.5 h-3.5 text-ok" /> Данные из текущего журнала звонков. Пересчёт учитывает часовой пояс организации и сравнивает период с предыдущим аналогичным периодом.</div>
       </>}
     </div>

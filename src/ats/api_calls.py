@@ -261,11 +261,12 @@ async def recording_upload(
 
 
 @router.get("/recordings/{recording_id}")
-def recording_download(recording_id: UUID, p=Depends(principal), db=Depends(session)):
+def recording_download(recording_id: UUID, download: bool = False, p=Depends(principal), db=Depends(session)):
     row = TenantRepository(db, p.tenant_id).get(Recording, recording_id)
     path = Path(settings().recordings_dir) / str(p.tenant_id) / row.storage_key
     if not path.is_file():
         raise Problem(404, "recording_file_missing")
-    return FileResponse(
-        path, media_type=row.content_type, headers={"Content-Disposition": "inline"}
-    )
+    extension = "ogg" if row.content_type == "audio/ogg" else "wav"
+    return FileResponse(path, media_type=row.content_type,
+                        filename=f"call-{row.attempt_id}.{extension}" if download else None,
+                        content_disposition_type="attachment" if download else "inline")
