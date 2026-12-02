@@ -430,3 +430,29 @@ def test_automatic_recording_attachment_streams_files_larger_than_the_old_limit(
         assert (
             destination / str(history["tenant"]) / recording.storage_key
         ).stat().st_size == recording.size_bytes
+
+
+def test_multiple_recordings_choose_latest_without_multiplying_calls_or_answer_rates(
+    logged, history, factory
+):
+    with factory.begin() as db:
+        older = Recording(
+            tenant_id=history["tenant"], attempt_id=UUID(history["ids"][0]),
+            storage_key="older", content_type="audio/wav", size_bytes=16000,
+            created_at=WHEN,
+        )
+        newer = Recording(
+            tenant_id=history["tenant"], attempt_id=UUID(history["ids"][0]),
+            storage_key="newer", content_type="audio/wav", size_bytes=16000,
+            created_at=WHEN + timedelta(seconds=1),
+        )
+        db.add_all([older, newer])
+        db.flush()
+        latest_id = newer.id
+    result = logged.get(BASE + "/calls", params={**PERIOD, "recording_state": "available"}).json()
+    assert result["total"] == 1
+    assert result["calls"][0]["recording"] == f"{BASE}/recordings/{latest_id}"
+    report = logged.get(BASE + "/analytics", params={**PERIOD, "min_attempts": 2}).json()
+    assert report["summary"]["total"] == 11
+    assert report["pool_summary"]["network_answers"] == 5
+    assert report["pool_summary"]["answer_rate"] == 62.5

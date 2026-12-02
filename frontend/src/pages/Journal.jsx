@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Filter, Trash2 } from 'lucide-react';
-import { api, openWithTicket } from '../api';
+import { Trash2 } from 'lucide-react';
+import { api } from '../api';
+import { useAutoCallFilters, useCallData } from '../useCallData';
 import TimelineModal from '../components/TimelineModal';
 import RecordingPlayer from '../components/RecordingPlayer';
+import ExportMenu from '../components/ExportMenu';
 import CallFilterFields, { callFilterParams, initialCallFilters } from '../components/CallFilterFields';
 
 const defaults = { ...initialCallFilters, from: '', to: '', q: '', scope: 'all', only_campaigns: false, campaign_id: '' };
@@ -11,43 +13,33 @@ const outcomes = { reached: 'Дозвон', not_reached: 'Не дозвон', un
 
 export default function Journal({ addToast, refreshKey }) {
   const [draft, setDraft] = useState(defaults);
-  const [filters, setFilters] = useState(defaults);
+  const { filters, error: filterError, pending } = useAutoCallFilters(draft);
   const [options, setOptions] = useState({});
-  const [calls, setCalls] = useState([]);
-  const [total, setTotal] = useState(0);
-  const [offset, setOffset] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [timezone, setTimezone] = useState('Europe/Moscow');
+  const [page, setPage] = useState({ query: '', offset: 0 });
   const [timelineCallId, setTimelineCallId] = useState(null);
   const [reload, setReload] = useState(0);
   const limit = 100;
 
   useEffect(() => {
     let active = true;
-    api('/call-filter-options', { cache: false }).then((result) => { if (active && result?.ok) setOptions(result); });
+    api('/call-filter-options').then((result) => { if (active && result?.ok) setOptions(result); });
     return () => { active = false; };
-  }, [refreshKey]);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true); setError('');
-    api('/calls', { method: 'POST', readOnly: true, cache: false, body: { ...filters, from: filters.from || null, to: filters.to || null, campaign_id: filters.campaign_id || null, operator_id: filters.operator_id || null, limit, offset } }).then((result) => {
-      if (!active) return;
-      if (result?.ok) { setCalls(result.calls || []); setTotal(result.total || 0); setTimezone(result.timezone || 'Europe/Moscow'); }
-      else { setCalls([]); setTotal(0); setError(result?.error === 'bad_range' ? 'Проверьте даты: период должен быть не больше 367 дней.' : 'Не удалось загрузить журнал'); }
-      setLoading(false);
-    });
-    return () => { active = false; };
-  }, [filters, offset, refreshKey, reload]);
+  }, []);
 
   const query = useMemo(() => callFilterParams(filters).toString(), [filters]);
-  const apply = (event) => { event.preventDefault(); setOffset(0); setFilters({ ...draft }); };
-  const reset = () => { setDraft(defaults); setFilters(defaults); setOffset(0); };
+  const offset = page.query === query ? page.offset : 0;
+  const body = { ...filters, from: filters.from || null, to: filters.to || null, campaign_id: filters.campaign_id || null, operator_id: filters.operator_id || null, limit, offset };
+  const { data, loading, error: loadError } = useCallData(`${query}:${offset}:${reload}`,
+    (signal) => api('/calls', { method: 'POST', readOnly: true, cache: false, signal, body }), refreshKey);
+  const calls = data?.calls || [];
+  const total = data?.total || 0;
+  const timezone = data?.timezone || 'Europe/Moscow';
+  const error = filterError || (loadError ? loadError === 'bad_range' ? 'Проверьте даты: период должен быть не больше 367 дней.' : 'Не удалось загрузить журнал' : '');
+  const reset = () => { setDraft(defaults); setPage({ query: '', offset: 0 }); };
   const clear = async () => {
     if (!window.confirm('Очистить журнал завершённых звонков? История и записи разговоров сохранятся в системе.')) return;
     const result = await api('/calls/clear-journal', { body: {} });
-    if (result?.ok) { addToast?.(`Скрыто записей: ${result.cleared || 0}`, 'ok'); setOffset(0); setReload((value) => value + 1); }
+    if (result?.ok) { addToast?.(`Скрыто записей: ${result.cleared || 0}`, 'ok'); setPage({ query, offset: 0 }); setReload((value) => value + 1); }
     else addToast?.(result?.error === 'active_calls_must_be_reconciled' ? 'Сначала завершите активные вызовы' : 'Ошибка очистки журнала', 'err');
   };
   const timestamp = (value) => value ? new Date(value).toLocaleString('ru-RU', { timeZone: timezone }) : '—';
@@ -57,19 +49,19 @@ export default function Journal({ addToast, refreshKey }) {
       <div><h1 className="text-xl font-bold text-white">Журнал звонков</h1><p className="text-xs text-muted">Часовой пояс: {timezone}. Экспорт содержит всю выборку по применённым фильтрам.</p></div>
       <div className="flex gap-2 flex-wrap">
         <button onClick={clear} className="px-3 py-2 rounded-xl bg-line/60 text-xs text-muted flex items-center gap-1"><Trash2 className="w-4 h-4" />Очистить журнал</button>
-        {['csv','xlsx'].map((format) => <button key={format} disabled={loading || !!error} onClick={() => openWithTicket(`/api/v2/export/calls.${format}${query ? `?${query}` : ''}`)} className="px-3 py-2 rounded-xl bg-acc text-xs text-white disabled:opacity-40 flex items-center gap-1"><Download className="w-4 h-4" />Экспорт {format === 'xlsx' ? 'Excel' : 'CSV'}</button>)}
+        <ExportMenu path="/api/v2/export/calls" query={callFilterParams(draft).toString()} disabled={!!filterError} />
       </div>
     </div>
-    <form onSubmit={apply} className="glass-panel p-4 rounded-2xl flex items-end flex-wrap gap-3">
+    <form onSubmit={(event) => event.preventDefault()} className="glass-panel p-4 rounded-2xl flex items-end flex-wrap gap-3">
       <label className="text-[11px] text-muted flex flex-col gap-1">От<input type="date" className={field} value={draft.from} onChange={(e) => setDraft((s) => ({...s,from:e.target.value}))} /></label>
       <label className="text-[11px] text-muted flex flex-col gap-1">До<input type="date" className={field} value={draft.to} onChange={(e) => setDraft((s) => ({...s,to:e.target.value}))} /></label>
-      <CallFilterFields value={draft} onChange={setDraft} options={options} technical />
+      <CallFilterFields value={draft} onChange={setDraft} options={options} recordings />
       <label className="text-[11px] text-muted flex flex-col gap-1">Поиск по имени или номеру<input className={field} value={draft.q} onChange={(e) => setDraft((s) => ({...s,q:e.target.value}))} /></label>
       <label className="text-[11px] text-muted flex flex-col gap-1">Область<select className={field} value={draft.scope} onChange={(e) => setDraft((s) => ({...s,scope:e.target.value}))}><option value="all">Все звонки</option><option value="external">Внешние</option><option value="internal">Внутренние</option><option value="mine">Мои звонки</option></select></label>
       <label className="text-[11px] text-muted flex flex-col gap-1">ID кампании<input className={field} value={draft.campaign_id} onChange={(e) => setDraft((s) => ({...s,campaign_id:e.target.value}))} placeholder="Необязательно" /></label>
       <label className="text-xs text-muted flex gap-2 pb-2"><input type="checkbox" checked={draft.only_campaigns} onChange={(e) => setDraft((s) => ({...s,only_campaigns:e.target.checked}))} />Только кампании</label>
-      <button type="submit" className="px-3 py-2 rounded-lg bg-acc text-white text-xs flex items-center gap-1"><Filter className="w-4 h-4" />Применить</button>
       <button type="button" onClick={reset} className="px-3 py-2 rounded-lg bg-line text-muted text-xs">Сбросить</button>
+      <span role="status" className="text-[11px] text-dim pb-2">{pending || loading ? 'Обновление…' : 'Фильтры применяются автоматически'}</span>
     </form>
     {error && <p role="alert" className="text-bad text-sm">{error}</p>}
     <div className="glass-panel p-5 rounded-2xl overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-muted">{['ID','Время','Контакт','Направление','Оператор','Номер пула / DID','Кампания','Длительность','Результат','Запись','Хронология'].map((heading) => <th key={heading} className="py-2 px-2">{heading}</th>)}</tr></thead><tbody>
@@ -83,7 +75,7 @@ export default function Journal({ addToast, refreshKey }) {
         <td className="px-2"><button onClick={() => setTimelineCallId(call.id)} className="rounded-lg bg-line px-2 py-1 text-white">ВАТС Логи</button></td>
       </tr>)}
     </tbody></table></div>
-    <div className="flex justify-between items-center text-xs text-muted"><span>Найдено: {total}. Показано: {calls.length ? `${offset + 1}–${offset + calls.length}` : '0'}</span><div className="flex gap-2"><button disabled={loading || offset === 0} onClick={() => setOffset((value) => Math.max(0,value-limit))} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Назад</button><button disabled={loading || offset + limit >= total} onClick={() => setOffset((value) => value + limit)} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Далее</button></div></div>
+    <div className="flex justify-between items-center text-xs text-muted"><span>Найдено: {total}. Показано: {calls.length ? `${offset + 1}–${offset + calls.length}` : '0'}</span><div className="flex gap-2"><button disabled={loading || pending || offset === 0} onClick={() => setPage({ query, offset: Math.max(0,offset-limit) })} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Назад</button><button disabled={loading || pending || offset + limit >= total} onClick={() => setPage({ query, offset: offset + limit })} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Далее</button></div></div>
     {timelineCallId && <TimelineModal callId={timelineCallId} onClose={() => setTimelineCallId(null)} />}
   </div>;
 }

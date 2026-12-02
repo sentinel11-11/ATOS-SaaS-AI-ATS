@@ -31,6 +31,7 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy.orm import aliased
 
 from ats import api_calls
 from ats.db import session
@@ -72,13 +73,12 @@ _LIVE_INBOUND = {"ringing", "answered", "accepted", "connected"}
 
 def legacy_calls_query(p):
     """One compatible row shape for current, incoming and imported calls."""
-    customer = select(CallLeg.id).where(
-        CallLeg.tenant_id == Attempt.tenant_id, CallLeg.attempt_id == Attempt.id,
-        CallLeg.role == "customer",
-    ).correlate(Attempt)
-    customer_dialed = customer.where(CallLeg.status != "prepared").exists()
-    customer_answered = customer.where(or_(CallLeg.answered_at.is_not(None),
-                                           CallLeg.dial_status == "ANSWER", CallLeg.entered_bridge_at.is_not(None))).exists()
+    # One customer leg per attempt (unique attempt_id, role). Joining it once
+    # avoids repeating correlated answer subqueries in every report aggregate.
+    customer = aliased(CallLeg, name="customer_leg")
+    customer_dialed = customer.id.is_not(None) & (customer.status != "prepared")
+    customer_answered = (customer.answered_at.is_not(None) | (customer.dial_status == "ANSWER")
+                         | customer.entered_bridge_at.is_not(None))
     dispatched = select(CallEvent.id).where(
         CallEvent.tenant_id == Attempt.tenant_id, CallEvent.attempt_id == Attempt.id,
         CallEvent.event == "dispatching",
@@ -88,9 +88,14 @@ def legacy_calls_query(p):
         (customer_answered | Attempt.bridged_at.is_not(None) | (~callback & Attempt.answered_at.is_not(None)), True),
         (Attempt.status == "failed", False), else_=None,
     )
-    recording_id = select(cast(Recording.id, String)).where(
-        Recording.tenant_id == Attempt.tenant_id, Recording.attempt_id == Attempt.id,
-    ).order_by(Recording.created_at.desc(), Recording.id).limit(1).correlate(Attempt).scalar_subquery()
+    # PostgreSQL keeps UNION output expressions even in several count/group
+    # plans. A per-row latest-file lookup rescanned recordings N times per
+    # report query. Select the latest tenant file once as a unique join instead.
+    recordings = select(Recording.attempt_id, cast(Recording.id, String).label("id")).where(
+        Recording.tenant_id == p.tenant_id,
+    ).distinct(Recording.attempt_id).order_by(
+        Recording.attempt_id, Recording.created_at.desc(), Recording.id,
+    ).subquery("latest_recordings")
     duration = case(
         (Attempt.agent_result["duration_unconfirmed"].as_boolean().is_(True), 0),
         (
@@ -131,7 +136,7 @@ def legacy_calls_query(p):
                  else_=dispatched | Attempt.external_id.is_not(None) | Attempt.status.in_(["accepted", "answered", "completed"])).label("customer_dialed"),
             network_answered.label("network_answered"),
             Attempt.bridged_at.is_not(None).label("operator_connected"),
-            func.coalesce(literal("/api/v2/recordings/") + recording_id, "").label("recording"),
+            func.coalesce(literal("/api/v2/recordings/") + recordings.c.id, "").label("recording"),
         )
         .join(
             CampaignItem,
@@ -145,6 +150,9 @@ def legacy_calls_query(p):
             Campaign,
             (Campaign.id == CampaignItem.campaign_id) & (Campaign.tenant_id == Attempt.tenant_id),
         )
+        .outerjoin(customer, (customer.attempt_id == Attempt.id)
+                   & (customer.tenant_id == Attempt.tenant_id) & (customer.role == "customer"))
+        .outerjoin(recordings, recordings.c.attempt_id == Attempt.id)
         .outerjoin(QueueEntry, (QueueEntry.attempt_id == Attempt.id) & (QueueEntry.tenant_id == Attempt.tenant_id))
         .outerjoin(WidgetCall, (WidgetCall.campaign_id == Campaign.id) & (WidgetCall.tenant_id == Attempt.tenant_id))
         .outerjoin(Operator, (Operator.id == func.coalesce(QueueEntry.operator_id, WidgetCall.operator_id))
@@ -703,7 +711,8 @@ def _analytics_summary(db, period):
     unique_phone = func.nullif(period.c.contact_phone, "")
     incoming_phone = case((direction == "in", unique_phone))
     missed_phone = case((missed, unique_phone))
-    total, successful, missed_count, duration, unique_numbers, incoming, unique_incoming, unique_missed = db.execute(
+    (total, successful, missed_count, duration, unique_numbers, incoming, unique_incoming,
+     unique_missed, outgoing, not_reached, connected, internal) = db.execute(
         select(
             func.count(),
             func.count().filter(success),
@@ -713,6 +722,10 @@ def _analytics_summary(db, period):
             func.count().filter(direction == "in"),
             func.count(func.distinct(incoming_phone)),
             func.count(func.distinct(missed_phone)),
+            func.count().filter(direction == "out"),
+            func.count().filter(period.c.network_answered.is_(False)),
+            func.count().filter(period.c.operator_connected.is_(True)),
+            func.count().filter(direction == "internal"),
         ).select_from(period)
     ).one()
     total = int(total or 0)
@@ -723,9 +736,7 @@ def _analytics_summary(db, period):
     incoming = int(incoming or 0)
     unique_incoming = int(unique_incoming or 0)
     unique_missed = int(unique_missed or 0)
-    outgoing = int(db.scalar(select(func.count()).select_from(period).where(direction == "out")) or 0)
-    not_reached = int(db.scalar(select(func.count()).select_from(period).where(period.c.network_answered.is_(False))) or 0)
-    connected = int(db.scalar(select(func.count()).select_from(period).where(period.c.operator_connected.is_(True))) or 0)
+    outgoing, not_reached, connected = int(outgoing or 0), int(not_reached or 0), int(connected or 0)
     return {
         "total": total,
         "successful": successful,
@@ -738,9 +749,7 @@ def _analytics_summary(db, period):
         "connection_rate": round(100 * connected / total, 1) if total else 0,
         "incoming": incoming,
         "outgoing": outgoing,
-        "internal": int(db.scalar(
-            select(func.count()).select_from(period).where(direction == "internal")
-        ) or 0),
+        "internal": int(internal or 0),
         "duration_seconds": duration,
         "duration_minutes": round(duration / 60, 1),
         "average_duration_seconds": round(duration / total, 1) if total else 0,

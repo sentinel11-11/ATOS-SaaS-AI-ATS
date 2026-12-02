@@ -19,7 +19,7 @@ function mockApi(){
   api.mockImplementation(async(path)=>path==='/call-filter-options'?options:path==='/calls'?calls:path.startsWith('/analytics?')?report:{ok:true});
 }
 
-it('applies every journal filter on the server and exports the same filters to CSV and Excel',async()=>{
+it('automatically applies journal filters and exports them from one format menu',async()=>{
   mockApi();render(<Journal />);
   await screen.findByText('Клиент');
   await screen.findByRole('option',{name:'Илья'});
@@ -30,11 +30,12 @@ it('applies every journal filter on the server and exports the same filters to C
   fireEvent.change(screen.getByLabelText('Телефон клиента'),{target:{value:'999555'}});
   fireEvent.change(screen.getByLabelText('От'),{target:{value:'2026-12-01'}});
   fireEvent.change(screen.getByLabelText('До'),{target:{value:'2026-12-02'}});
-  fireEvent.change(screen.getByLabelText('Технический статус'),{target:{value:'failed'}});
-  fireEvent.click(screen.getByRole('button',{name:'Применить'}));
-  await waitFor(()=>expect(api).toHaveBeenLastCalledWith('/calls',expect.objectContaining({cache:false,body:expect.objectContaining({direction:'missed',result:'not_reached',operator_id:'operator-one',pool_number:'+79990001001',number:'999555',from:'2026-12-01',to:'2026-12-02',status:'failed'})})));
-  for(const name of ['Экспорт CSV','Экспорт Excel']){
-    fireEvent.click(screen.getByRole('button',{name}));
+  expect(screen.queryByLabelText('Технический статус')).toBeNull();
+  expect(screen.queryByRole('button',{name:'Применить'})).toBeNull();
+  await waitFor(()=>expect(api).toHaveBeenLastCalledWith('/calls',expect.objectContaining({cache:false,body:expect.objectContaining({direction:'missed',result:'not_reached',operator_id:'operator-one',pool_number:'+79990001001',number:'999555',from:'2026-12-01',to:'2026-12-02'})})));
+  for(const name of ['CSV','Excel (.xlsx)']){
+    fireEvent.click(screen.getByRole('button',{name:'Экспорт',exact:true}));
+    fireEvent.click(screen.getByRole('menuitem',{name,exact:true}));
     const url=new URL(openWithTicket.mock.calls.at(-1)[0],'https://ats.example.invalid');
     expect(url.searchParams.get('direction')).toBe('missed');
     expect(url.searchParams.get('operator_id')).toBe('operator-one');
@@ -42,20 +43,22 @@ it('applies every journal filter on the server and exports the same filters to C
     expect(url.searchParams.get('number')).toBe('999555');
     expect(url.searchParams.get('result')).toBe('not_reached');
     expect(url.searchParams.get('from')).toBe('2026-12-01');
-    expect(url.searchParams.get('status')).toBe('failed');
+    expect(url.searchParams.has('status')).toBe(false);
     expect(url.searchParams.has('offset')).toBe(false);
   }
 });
 
-it('paginates on the server and keeps draft filters out of an export until they are applied',async()=>{
+it('paginates on the server, resets the page after automatic filtering and exports the selection immediately',async()=>{
   mockApi();render(<Journal />);await screen.findByText('Клиент');
   fireEvent.click(screen.getByRole('button',{name:'Далее'}));
   await waitFor(()=>expect(api).toHaveBeenLastCalledWith('/calls',expect.objectContaining({body:expect.objectContaining({offset:100})})));
   fireEvent.change(screen.getByLabelText('Результат'),{target:{value:'reached'}});
-  fireEvent.click(screen.getByRole('button',{name:'Экспорт CSV'}));
+  fireEvent.click(screen.getByRole('button',{name:'Экспорт',exact:true}));
+  fireEvent.click(screen.getByRole('menuitem',{name:'CSV',exact:true}));
   const url=new URL(openWithTicket.mock.calls.at(-1)[0],'https://ats.example.invalid');
-  expect(url.searchParams.has('result')).toBe(false);
+  expect(url.searchParams.get('result')).toBe('reached');
   expect(url.searchParams.has('offset')).toBe(false);
+  await waitFor(()=>expect(api).toHaveBeenLastCalledWith('/calls',expect.objectContaining({body:expect.objectContaining({offset:0,result:'reached'})})));
 });
 
 it('shows only pool numbers and their network conversion in the number report',async()=>{
@@ -71,6 +74,8 @@ it('shows only pool numbers and their network conversion in the number report',a
   expect(table.queryByText('+79995559900')).toBeNull();
   expect(screen.queryByText('Уникальных входящих')).toBeNull();
   expect(screen.queryByLabelText('Телефон клиента')).toBeNull();
+  // Connection details stay in the table; the duplicate summary card is gone.
+  expect(screen.getAllByText('Соединения с оператором')).toHaveLength(1);
 });
 
 it('applies number, operator, result and minimum sample size to the report and both exports',async()=>{
@@ -80,13 +85,13 @@ it('applies number, operator, result and minimum sample size to the report and b
   fireEvent.change(screen.getByLabelText('Оператор'),{target:{value:'operator-one'}});
   fireEvent.change(screen.getByLabelText('Результат'),{target:{value:'reached'}});
   fireEvent.change(screen.getByLabelText('Минимум попыток для сравнения'),{target:{value:'25'}});
-  fireEvent.click(screen.getByRole('button',{name:'Применить'}));
   await waitFor(()=>{
     const path=api.mock.calls.filter(([url])=>url.startsWith('/analytics?')).at(-1)[0];
     expect(new URL(path,'https://ats.example.invalid').searchParams.get('min_attempts')).toBe('25');
   });
-  for(const name of ['Экспорт аналитики CSV','Экспорт Excel']){
-    fireEvent.click(screen.getByRole('button',{name}));
+  for(const name of ['CSV','Excel (.xlsx)']){
+    fireEvent.click(screen.getByRole('button',{name:'Экспорт',exact:true}));
+    fireEvent.click(screen.getByRole('menuitem',{name,exact:true}));
     const url=new URL(openWithTicket.mock.calls.at(-1)[0],'https://ats.example.invalid');
     expect(url.searchParams.get('pool_number')).toBe('+79990001001');
     expect(url.searchParams.get('operator_id')).toBe('operator-one');
@@ -95,19 +100,45 @@ it('applies number, operator, result and minimum sample size to the report and b
   }
 });
 
-it('keeps the recording player mounted during a live journal refresh',async()=>{
+it('keeps the player mounted and export usable while live invalidations arrive',async()=>{
   vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
   vi.spyOn(HTMLMediaElement.prototype,'load').mockImplementation(()=>{});
-  let finish;
-  let pending=false;
   const recorded={...calls,calls:[{...calls.calls[0],recording:'/api/v2/recordings/11111111-1111-4111-8111-111111111111'}]};
-  api.mockImplementation(async(path)=>path==='/call-filter-options'?options:pending?new Promise(resolve=>{finish=resolve;}):recorded);
+  api.mockImplementation(async(path)=>path==='/call-filter-options'?options:recorded);
   const view=render(<Journal refreshKey={1} />);
   fireEvent.click(await screen.findByRole('button',{name:'Прослушать'}));
   const audio=screen.getByLabelText('Запись разговора');
-  pending=true;view.rerender(<Journal refreshKey={2} />);
+  view.rerender(<Journal refreshKey={2} />);
   expect(screen.getByLabelText('Запись разговора')).toBe(audio);
-  finish(recorded);
+  expect(screen.getByRole('button',{name:'Экспорт',exact:true}).disabled).toBe(false);
+  fireEvent.click(screen.getByRole('button',{name:'Экспорт',exact:true}));
+  fireEvent.click(screen.getByRole('menuitem',{name:'CSV',exact:true}));
+  expect(openWithTicket).toHaveBeenCalled();
   await waitFor(()=>expect(screen.getByLabelText('Запись разговора')).toBe(audio));
   view.unmount();vi.restoreAllMocks();
+});
+
+it('switches report date presets dynamically without a separate apply action',async()=>{
+  mockApi();render(<Reports />);await screen.findByText('Номеров в пуле');
+  fireEvent.click(screen.getByRole('button',{name:'Сегодня',exact:true}));
+  const date=screen.getByLabelText('От',{exact:true}).value;
+  expect(screen.getByLabelText('До',{exact:true}).value).toBe(date);
+  await waitFor(()=>{
+    const path=api.mock.calls.filter(([url])=>url.startsWith('/analytics?')).at(-1)[0];
+    const params=new URL(path,'https://ats.example.invalid').searchParams;
+    expect(params.get('from')).toBe(date);expect(params.get('to')).toBe(date);
+  });
+  expect(screen.queryByRole('button',{name:'Применить'})).toBeNull();
+});
+
+it('keeps export enabled during an initial slow read and closes its format menu on Escape',()=>{
+  api.mockImplementation(path=>path==='/call-filter-options'?Promise.resolve(options):new Promise(()=>{}));
+  render(<Journal />);
+  const button=screen.getByRole('button',{name:'Экспорт',exact:true});
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  expect(screen.getByRole('menu',{name:'Формат выгрузки'})).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole('menuitem',{name:'CSV',exact:true}),{key:'Escape'});
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(document.activeElement).toBe(button);
 });

@@ -1,0 +1,70 @@
+{
+  "recorded_date": "2026-12-02",
+  "base_revision": "b553484",
+  "backend": {
+    "tests": 390,
+    "failures": 0,
+    "skipped": 0,
+    "seconds": 94.439,
+    "database": "Disposable local PostgreSQL",
+    "warning": "Existing Starlette/httpx deprecation warning"
+  },
+  "frontend": {
+    "test_files": 12,
+    "tests": 78,
+    "failures": 0,
+    "production_build": "passed"
+  },
+  "static_checks": {
+    "ruff": "passed",
+    "git_diff_check": "passed"
+  },
+  "browser": {
+    "result": "passed",
+    "browser": "Chromium",
+    "scope": "Actual built React frontend, FastAPI, PostgreSQL and SSE enabled; generated 32-second WAV",
+    "viewport": "1440x1000",
+    "period_switch_ms": 540,
+    "journal_reads_during_6500ms_observation": 0,
+    "scenarios": [
+      "Filters and date presets update without an apply button",
+      "One export menu in both journal and reports",
+      "Report CSV/XLSX and journal XLSX actually download",
+      "Technical status filter removed",
+      "Operator connection summary card removed; table details retained",
+      "Visible full-width recording seek bar works with mouse and keyboard",
+      "Seeking works both paused and playing",
+      "Export menu remains open and enabled across background refresh",
+      "No page JavaScript errors or self-sustaining journal requests"
+    ]
+  },
+  "local_benchmark": {
+    "scope": "Synthetic history, 1306 calls, same disposable PostgreSQL and machine; a control measurement, not a VPS latency guarantee",
+    "analytics": {
+      "before_seconds": 0.917,
+      "after_seconds": 0.291,
+      "before_queries": 19,
+      "after_queries": 11,
+      "before_database_ms": 785.59,
+      "after_database_ms": 163.63
+    },
+    "journal": {
+      "before_seconds": 0.174,
+      "after_seconds": 0.050,
+      "before_database_ms": 150.71,
+      "after_database_ms": 23.36
+    }
+  },
+  "regressions_covered": [
+    "Request RuntimeLog rows do not publish UI invalidations",
+    "A real data mutation alongside a log still publishes one invalidation",
+    "Slow reads finish despite repeated live events; follow-ups coalesce",
+    "Obsolete filter requests abort and their late responses are ignored",
+    "Invalid intermediate date ranges are not fetched",
+    "Multiple attached recordings select the latest without duplicating calls or changing ASR",
+    "Recording controls pause only other saved recordings, not WebRTC audio"
+  ],
+  "schema_migration": "No new migration; head remains 0017",
+  "production_deployment": "Not performed; user installs from main",
+  "amo_widget_update_required": false
+}

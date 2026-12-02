@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from ats.config import settings
+from ats.models import RuntimeLog
 
 SCHEMA_REVISION = "0017"
 
@@ -32,6 +33,11 @@ def _queue_ui_notifications(db, _flush_context):
     """
     tenants = db.info.setdefault("ats_ui_tenants", set())
     for obj in (*db.new, *db.dirty, *db.deleted):
+        # A read-only POST (journal, searches) writes a request log. Broadcasting
+        # that log makes every subscribed browser repeat the read and log it
+        # again, forming a self-sustaining refresh loop across all pages.
+        if isinstance(obj, RuntimeLog):
+            continue
         tenant_id = getattr(obj, "tenant_id", None)
         if tenant_id is not None:
             tenants.add(str(tenant_id))
