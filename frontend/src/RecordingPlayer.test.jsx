@@ -66,6 +66,28 @@ it('stops loading and playing a recording when the journal page changes',()=>{
   expect(audio.getAttribute('src')).toBeNull();
 });
 
+it('collapses without unloading or pausing audio and restores the current position and volume',()=>{
+  render(<RecordingPlayer source={source} />);
+  fireEvent.click(screen.getByRole('button',{name:'Прослушать'}));
+  const audio=screen.getByLabelText('Запись разговора');
+  Object.defineProperty(audio,'duration',{configurable:true,value:32});
+  fireEvent.loadedMetadata(audio);
+  fireEvent.play(audio);
+  audio.currentTime=12.5;fireEvent.timeUpdate(audio);
+  fireEvent.change(screen.getByRole('slider',{name:'Громкость записи'}),{target:{value:'0.3'}});
+  fireEvent.click(screen.getByRole('button',{name:'Свернуть плеер'}));
+  expect(screen.queryByRole('slider',{name:'Перемотка записи'})).toBeNull();
+  expect(screen.getByRole('button',{name:'Пауза'})).toBeTruthy();
+  expect(screen.getByLabelText('Запись разговора')).toBe(audio);
+  expect(audio.pause).not.toHaveBeenCalled();expect(audio.load).not.toHaveBeenCalled();
+  audio.currentTime=14;fireEvent.timeUpdate(audio);
+  expect(screen.getByLabelText('Время записи').textContent).toBe('0:14 / 0:32');
+  fireEvent.click(screen.getByRole('button',{name:'Развернуть плеер'}));
+  expect(screen.getByRole('slider',{name:'Перемотка записи'}).value).toBe('14');
+  expect(screen.getByRole('slider',{name:'Громкость записи'}).value).toBe('0.3');
+  expect(audio.volume).toBe(0.3);expect(audio.getAttribute('src')).toBe(source);
+});
+
 it('shows missing recordings explicitly and never loads an external recording URL',()=>{
   render(<RecordingPlayer source="https://outside.example/recording.wav" />);
   expect(screen.getByText('Нет прикреплённой записи')).toBeTruthy();
