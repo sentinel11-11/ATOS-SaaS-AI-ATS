@@ -180,7 +180,7 @@ export default function NumberPool({ addToast, refreshKey }) {
   const numbersList = Array.isArray(numbers) ? numbers : [];
 
   return (
-    <div className="flex flex-col gap-6 animate-in fade-in duration-200 pb-12">
+    <div className="flex min-w-0 flex-col gap-6 animate-in fade-in duration-200 pb-12">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-xl font-bold text-white">Пул исходящих А-номеров</h1>
@@ -190,7 +190,7 @@ export default function NumberPool({ addToast, refreshKey }) {
             доступны по лимитам {numbersList.filter((n) => n.active && n.verified && !n.quarantined && n.enabled_outgoing !== false && !n.cooling && (n.cycle_count ?? n.daily_count ?? 0) < (n.daily_limit || 150)).length}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
           <button
             onClick={handleResetCounters}
             className="px-3.5 py-2 rounded-xl bg-line/60 hover:bg-line text-white font-semibold text-xs flex items-center gap-1.5 transition-all"
@@ -208,11 +208,11 @@ export default function NumberPool({ addToast, refreshKey }) {
       </div>
 
       {/* Number Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+      <div className="numbers-grid">
         {loading ? (
-          <div className="p-8 text-center text-muted col-span-3 animate-pulse">Загрузка номеров пула...</div>
+          <div className="p-8 text-center text-muted col-span-full animate-pulse">Загрузка номеров пула...</div>
         ) : numbersList.length === 0 ? (
-          <div className="glass-panel p-8 rounded-2xl text-center text-dim col-span-3">
+          <div className="glass-panel p-8 rounded-2xl text-center text-dim col-span-full">
             В пуле нет номеров. Добавьте первый номер для исходящих вызовов.
           </div>
         ) : (
@@ -222,7 +222,7 @@ export default function NumberPool({ addToast, refreshKey }) {
             return (
               <div
                 key={n.id}
-                className={`glass-panel p-5 rounded-2xl flex flex-col justify-between gap-4 border transition-all ${
+                className={`glass-panel min-w-0 p-4 md:p-5 rounded-2xl flex flex-col justify-between gap-4 border transition-all ${
                   n.quarantined
                     ? 'border-bad/40 bg-bad/5'
                     : n.active
@@ -230,10 +230,10 @@ export default function NumberPool({ addToast, refreshKey }) {
                     : 'border-line/40 opacity-75'
                 }`}
               >
-                <div className="flex items-start justify-between">
-                  <div>
+                <div className="flex min-w-0 items-start justify-between gap-2">
+                  <div className="min-w-0">
                     {/* Large Visible Phone Number */}
-                    <b className="text-xl font-mono text-white block tracking-wide">{phoneStr}</b>
+                    <b className="text-lg xl:text-xl font-mono text-white block tracking-wide break-all">{phoneStr}</b>
                     <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
@@ -268,7 +268,7 @@ export default function NumberPool({ addToast, refreshKey }) {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       onClick={() => setEditingNumber({ ...n })}
                       className="p-1.5 rounded-lg text-muted hover:text-white hover:bg-line/60 transition-colors"
@@ -287,7 +287,7 @@ export default function NumberPool({ addToast, refreshKey }) {
                 </div>
 
                 {/* Card Full Details */}
-                <div className="p-3 rounded-xl bg-[#081221] border border-line/60 grid grid-cols-2 gap-2 text-xs">
+                <div className="number-details p-3 rounded-xl bg-[#081221] border border-line/60 grid grid-cols-2 gap-2 text-xs">
                   <div>
                     <span className="text-dim text-[11px] block">Метка</span>
                     <span className="font-semibold text-white truncate block">{n.label || '—'}</span>

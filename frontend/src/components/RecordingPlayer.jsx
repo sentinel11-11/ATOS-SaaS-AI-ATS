@@ -48,20 +48,20 @@ export default function RecordingPlayer({ source }) {
   };
 
   if (!safeSource) return <span className="text-[11px] text-dim">Нет прикреплённой записи</span>;
-  return <div className="flex flex-col gap-2 w-[280px] max-w-full min-w-[240px] py-2">
+  return <div className={`flex min-w-0 flex-col gap-2 py-2 ${opened ? 'w-full max-w-[280px]' : 'max-w-full items-start'}`}>
     {!opened && <button type="button" onClick={() => setOpened(true)} className="px-2 py-1 rounded-lg bg-acc/20 text-acc2 text-xs self-start">Прослушать</button>}
     {opened && <div className="rounded-xl bg-[#0b1728] border border-line p-2.5 space-y-2">
       <audio ref={audio} data-call-recording autoPlay preload="metadata" src={safeSource} onPlay={play} hidden
         onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onLoadedMetadata={metadata} onDurationChange={metadata}
         onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)} onError={() => {setFailed(true);setPlaying(false);}}
         aria-label="Запись разговора" />
-      <div className="flex items-center gap-2">
-        <button type="button" onClick={toggle} aria-label={playing ? 'Пауза' : 'Воспроизвести'} className="rounded-full p-2 bg-acc/20 text-acc2 hover:bg-acc/40">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={toggle} aria-label={playing ? 'Пауза' : 'Воспроизвести'} className="rounded-full shrink-0 p-2 bg-acc/20 text-acc2 hover:bg-acc/40">
           {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
         </button>
         <span className="text-[11px] text-white tabular-nums whitespace-nowrap" aria-label="Время записи">{clock(position)} / {clock(duration)}</span>
         <button type="button" aria-label={collapsed ? 'Развернуть плеер' : 'Свернуть плеер'} aria-expanded={!collapsed} aria-controls={controlsId}
-          onClick={() => setCollapsed((value) => !value)} className="flex items-center gap-1 text-[10px] text-muted hover:text-white ml-auto py-1">
+          onClick={() => setCollapsed((value) => !value)} className="flex shrink-0 items-center gap-1 text-[10px] text-muted hover:text-white ml-auto py-1">
           {collapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}{collapsed ? 'Развернуть' : 'Свернуть'}
         </button>
       </div>

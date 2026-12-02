@@ -5,13 +5,13 @@ export default function Topbar({ user, opStatus, onStatusChange, onRefresh, acti
   const isOperator = user?.role === 'operator';
 
   return (
-    <header className="sticky top-0 z-10 flex items-center justify-between px-6 py-3 bg-[#070d17]/80 backdrop-blur-md border-b border-line">
+    <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 px-3 md:px-6 py-3 bg-[#070d17]/80 backdrop-blur-md border-b border-line min-w-0">
       {/* Search / Command trigger */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full">
         <div className="flex items-center gap-2 bg-[#0a1628] border border-line2 rounded-xl px-3 py-1.5 text-xs text-muted">
           <Search className="w-3.5 h-3.5 text-dim" />
           <span>Быстрый поиск...</span>
-          <kbd className="bg-[#0e1c31] border border-line2 rounded px-1.5 text-[10px] text-muted ml-4">Ctrl+K</kbd>
+          <kbd className="hidden lg:inline bg-[#0e1c31] border border-line2 rounded px-1.5 text-[10px] text-muted ml-4">Ctrl+K</kbd>
         </div>
 
         {activeCallsCount > 0 && (
@@ -23,7 +23,7 @@ export default function Topbar({ user, opStatus, onStatusChange, onRefresh, acti
       </div>
 
       {/* Actions / Status */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full">
         {/* Operator Quick Status Toggle */}
         {isOperator && (
           <div className="flex bg-[#0a1628] border border-line rounded-xl p-1 gap-1">

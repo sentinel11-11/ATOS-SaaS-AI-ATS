@@ -6,6 +6,7 @@ import TimelineModal from '../components/TimelineModal';
 import RecordingPlayer from '../components/RecordingPlayer';
 import ExportMenu from '../components/ExportMenu';
 import AnswerBadge from '../components/AnswerBadge';
+import AdaptiveTable from '../components/AdaptiveTable';
 import CallFilterFields, { callFilterParams, initialCallFilters } from '../components/CallFilterFields';
 
 const defaults = { ...initialCallFilters, from: '', to: '', q: '', scope: 'all', only_campaigns: false, campaign_id: '' };
@@ -53,7 +54,7 @@ export default function Journal({ addToast, refreshKey }) {
         <ExportMenu path="/api/v2/export/calls" query={callFilterParams(draft).toString()} disabled={!!filterError} />
       </div>
     </div>
-    <form onSubmit={(event) => event.preventDefault()} className="glass-panel p-4 rounded-2xl flex items-end flex-wrap gap-3">
+    <form onSubmit={(event) => event.preventDefault()} className="call-filters glass-panel p-4 rounded-2xl">
       <label className="text-[11px] text-muted flex flex-col gap-1">От<input type="date" className={field} value={draft.from} onChange={(e) => setDraft((s) => ({...s,from:e.target.value}))} /></label>
       <label className="text-[11px] text-muted flex flex-col gap-1">До<input type="date" className={field} value={draft.to} onChange={(e) => setDraft((s) => ({...s,to:e.target.value}))} /></label>
       <CallFilterFields value={draft} onChange={setDraft} options={options} recordings />
@@ -61,13 +62,13 @@ export default function Journal({ addToast, refreshKey }) {
       <label className="text-[11px] text-muted flex flex-col gap-1">Область<select className={field} value={draft.scope} onChange={(e) => setDraft((s) => ({...s,scope:e.target.value}))}><option value="all">Все звонки</option><option value="external">Внешние</option><option value="internal">Внутренние</option><option value="mine">Мои звонки</option></select></label>
       <label className="text-[11px] text-muted flex flex-col gap-1">ID кампании<input className={field} value={draft.campaign_id} onChange={(e) => setDraft((s) => ({...s,campaign_id:e.target.value}))} placeholder="Необязательно" /></label>
       <label className="text-xs text-muted flex gap-2 pb-2"><input type="checkbox" checked={draft.only_campaigns} onChange={(e) => setDraft((s) => ({...s,only_campaigns:e.target.checked}))} />Только кампании</label>
-      <button type="button" onClick={reset} className="px-3 py-2 rounded-lg bg-line text-muted text-xs">Сбросить</button>
-      <span role="status" className="text-[11px] text-dim pb-2">{pending || loading ? 'Обновление…' : 'Фильтры применяются автоматически'}</span>
+      <div className="filter-actions"><button type="button" onClick={reset} className="px-3 py-2 rounded-lg bg-line text-muted text-xs">Сбросить</button>
+      <span role="status" className="text-[11px] text-dim">{pending || loading ? 'Обновление…' : 'Фильтры применяются автоматически'}</span></div>
     </form>
     {error && <p role="alert" className="text-bad text-sm">{error}</p>}
-    <div className="glass-panel p-5 rounded-2xl overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-muted">{['ID','Время','Контакт','Направление','Оператор','Номер пула / DID','Кампания','Длительность','Результат','Запись','Хронология'].map((heading) => <th key={heading} className="py-2 px-2">{heading}</th>)}</tr></thead><tbody>
+    <AdaptiveTable className="glass-panel p-3 md:p-5 rounded-2xl" headings={['ID','Время','Контакт','Направление','Оператор','Номер пула / DID','Кампания','Длительность','Результат','Запись','Хронология']} widths={[6,8,12,9,9,9,9,6,9,16,7]}>
       {loading && !calls.length ? <tr><td colSpan={11} className="py-8 text-center text-muted">Загрузка журнала…</td></tr> : !calls.length ? <tr><td colSpan={11} className="py-8 text-center text-dim">Записи не найдены</td></tr> : calls.map((call) => <tr key={`${call.source}:${call.id}`} className="border-b border-line/40">
-        <td className="py-3 px-2 font-mono text-dim">{call.id}</td><td className="px-2 text-muted">{timestamp(call.started_at)}</td>
+        <td className="py-3 px-2 font-mono text-[11px] text-dim"><span className="call-id-short" title={call.id}>{String(call.id).slice(0,8)}</span><span className="call-id-full">{call.id}</span></td><td className="px-2 text-muted">{timestamp(call.started_at)}</td>
         <td className="px-2"><span className="block text-white">{call.contact_name || 'Клиент'}</span><span className="font-mono text-muted">{call.contact_phone}</span></td>
         <td className="px-2 text-muted">{directions[call.direction] || call.direction}</td><td className="px-2 text-muted">{call.operator_name || '—'}</td><td className="px-2 text-muted font-mono">{call.caller_id || '—'}</td>
         <td className="px-2 text-muted">{call.camp_name || '—'}</td><td className="px-2 text-muted">{call.duration_sec || 0} с</td>
@@ -75,8 +76,8 @@ export default function Journal({ addToast, refreshKey }) {
         <td className="px-2"><RecordingPlayer source={call.recording} /></td>
         <td className="px-2"><button onClick={() => setTimelineCallId(call.id)} className="rounded-lg bg-line px-2 py-1 text-white">ВАТС Логи</button></td>
       </tr>)}
-    </tbody></table></div>
-    <div className="flex justify-between items-center text-xs text-muted"><span>Найдено: {total}. Показано: {calls.length ? `${offset + 1}–${offset + calls.length}` : '0'}</span><div className="flex gap-2"><button disabled={loading || pending || offset === 0} onClick={() => setPage({ query, offset: Math.max(0,offset-limit) })} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Назад</button><button disabled={loading || pending || offset + limit >= total} onClick={() => setPage({ query, offset: offset + limit })} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Далее</button></div></div>
+    </AdaptiveTable>
+    <div className="flex flex-wrap gap-3 justify-between items-center text-xs text-muted"><span>Найдено: {total}. Показано: {calls.length ? `${offset + 1}–${offset + calls.length}` : '0'}</span><div className="flex gap-2"><button disabled={loading || pending || offset === 0} onClick={() => setPage({ query, offset: Math.max(0,offset-limit) })} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Назад</button><button disabled={loading || pending || offset + limit >= total} onClick={() => setPage({ query, offset: offset + limit })} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Далее</button></div></div>
     {timelineCallId && <TimelineModal callId={timelineCallId} onClose={() => setTimelineCallId(null)} />}
   </div>;
 }

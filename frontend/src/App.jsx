@@ -238,7 +238,7 @@ export default function App() {
           activeCallsCount={activeCallIds.size}
         />
 
-        <main className="flex-1 p-6 max-w-[1500px] w-full mx-auto">
+        <main className="workspace-main flex-1 min-w-0 p-3 md:p-6 max-w-[1500px] w-full mx-auto">
           {renderTabContent()}
         </main>
       </div>

@@ -1,0 +1,37 @@
+{
+  "recorded_date": "2026-12-02",
+  "base_revision": "45ccdb7",
+  "scope": "Frontend layout of journal, caller number pool and caller pool reports",
+  "frontend": {
+    "test_files": 13,
+    "tests": 82,
+    "failures": 0,
+    "duration_seconds": 9.66,
+    "production_build": "passed",
+    "git_diff_check": "passed"
+  },
+  "browser": {
+    "result": "passed",
+    "browser": "Chromium",
+    "backend": "Real FastAPI and disposable local PostgreSQL",
+    "fixtures": "15 caller pool numbers, long names and unbroken labels, generated 32-second WAV",
+    "viewport_widths": [1920, 1600, 1536, 1440, 1366, 1280, 1024, 768, 640, 390],
+    "geometry_checks": 42,
+    "document_horizontal_overflows": 0,
+    "table_horizontal_overflows": 0,
+    "page_javascript_errors": 0,
+    "scenarios": [
+      "Journal and open recording player fit the available content width",
+      "Caller pool cards fit without viewport-based column overflow",
+      "Caller pool and AMD report tables adapt to labelled rows when space is limited",
+      "The same audio element and paused playback position survive all width changes",
+      "Playback advances; mouse seeking and collapse/expand preserve the position",
+      "Recording seek controls remain usable at every tested width",
+      "Journal history and number editor modal overlays cover the viewport",
+      "Export menu fits and CSV actually downloads at 390px"
+    ]
+  },
+  "backend_changes": false,
+  "production_deployment": "Not performed; user installs from main",
+  "amo_widget_update_required": false
+}
