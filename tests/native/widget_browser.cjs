@@ -93,8 +93,8 @@ server.on('upgrade',(req,socket,head)=>{
       await parallel.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Разговор',null,{timeout:25000});
       if(!await page.evaluate(()=>peers.some(pc=>pc.connectionState==='connected')))throw Error('Second session displaced the first browser phone');
     }
-    if(!await page.evaluate(()=>document.querySelector('#rats-widget-root .rats-agent-host #rats-browser-agent')!==null))throw Error('Browser controls are outside main widget');
-    if(await page.locator('.rats-agent-hangup').isVisible())throw Error('Duplicate hangup control in main widget');
+    if(!await page.evaluate(()=>document.querySelector('#rats-browser-agent')?.parentNode===document.body))throw Error('Browser phone must survive outside the card');
+    if(await page.locator('#rats-widget-root .rats-agent-hangup').count())throw Error('Duplicate browser controls in the card');
     await page.screenshot({path:path.join(cfg.root,'.runtime/widget-inline.png'),fullPage:true});
     await page.waitForTimeout(1000);
     const mediaPage=recipient||page;

@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.4.0';
+    var VERSION = '5.5.0';
     var ROOT = 'rats-widget-root';
     var alive = false;
     var wired = false;
@@ -15,6 +15,7 @@ define(['jquery'], function ($) {
     var lastCardKey = '';
     var cardCache = {};
     var pendingCard = false;
+    var cardMounted = false;
     var principal = null;
     var mode = 'browser';
     var manager = null;
@@ -40,6 +41,7 @@ define(['jquery'], function ($) {
     var sipRegistered = false;
     var sipSession = null;
     var sipIncoming = false;
+    var incomingAutoAnswer = false;
     var webrtc = null;
     var loadedJsSIP = false;
     var remoteAudio = null;
@@ -54,6 +56,19 @@ define(['jquery'], function ($) {
     var requestDispatched = false;
     var requestAmbiguous = false;
     var boundConnections = new WeakSet();
+    var phoneExpanded = false;
+    var preferredExpanded = false;
+    var notifiedCallId = null;
+    var ringtoneContext = null;
+    var ringtoneTimer = null;
+    var ringtoneCallId = null;
+    var ringtoneNodes = [];
+    var ringerEnabled = true;
+    try {
+      ringerEnabled = window.localStorage.getItem('rats.phone.sound') !== 'off';
+      preferredExpanded = window.localStorage.getItem('rats.phone.expanded') === 'yes';
+      phoneExpanded = preferredExpanded;
+    } catch (ignore) {}
 
     var ERROR_MAP = {
       responsible_mapping_missing: 'Ответственный из карточки ещё не связан с оператором ATOS',
@@ -256,6 +271,7 @@ define(['jquery'], function ($) {
       catch (e) {}
     }
     function draw() {
+      drawAgent();
       var root = document.getElementById(ROOT); if (!root) return;
       var ctx = context(), card = cardCache[ctx.key];
       safeText(element('rats-phone'), card && card.phone || '—');
@@ -288,7 +304,6 @@ define(['jquery'], function ($) {
       var retry=element('rats-retry');if(retry)retry.hidden=!requestId||!!shownId||busy;
       root.classList.toggle('rats-live', !!shownId);
       root.classList.toggle('rats-error', !!errorMessage);
-      drawAgent();
     }
     function syncCard(force) {
       if (!alive || pendingCard) return;
@@ -333,7 +348,79 @@ define(['jquery'], function ($) {
     }
     function ensureAudio() {
       if (!remoteAudio) { remoteAudio=document.createElement('audio');remoteAudio.autoplay=true;remoteAudio.setAttribute('playsinline','');remoteAudio.style.display='none';document.body.appendChild(remoteAudio); }
+      if(!remoteAudio.isConnected)document.body.appendChild(remoteAudio);
       return remoteAudio;
+    }
+    function setPhoneExpanded(expanded, remember) {
+      phoneExpanded=!!expanded;
+      if(remember){
+        preferredExpanded=phoneExpanded;
+        try{window.localStorage.setItem('rats.phone.expanded',phoneExpanded?'yes':'no');}catch(ignore){}
+      }
+      drawAgent();
+    }
+    function stopRingtone() {
+      if(ringtoneTimer!==null)clearInterval(ringtoneTimer);
+      ringtoneTimer=null;ringtoneCallId=null;
+      ringtoneNodes.splice(0).forEach(function(node){
+        try{node.stop();}catch(ignore){}
+        try{node.disconnect();}catch(ignore){}
+      });
+    }
+    function ringPulse() {
+      if(!ringtoneContext||ringtoneContext.state!=='running')return;
+      var start=ringtoneContext.currentTime;
+      [0,0.42].forEach(function(offset){
+        [440,480].forEach(function(frequency){
+          var oscillator=ringtoneContext.createOscillator(),gain=ringtoneContext.createGain();
+          oscillator.frequency.value=frequency;
+          gain.gain.setValueAtTime(0,start+offset);
+          gain.gain.linearRampToValueAtTime(0.035,start+offset+0.02);
+          gain.gain.setValueAtTime(0.035,start+offset+0.25);
+          gain.gain.linearRampToValueAtTime(0,start+offset+0.3);
+          oscillator.connect(gain);gain.connect(ringtoneContext.destination);
+          ringtoneNodes.push(oscillator);
+          oscillator.onended=function(){
+            var index=ringtoneNodes.indexOf(oscillator);if(index>=0)ringtoneNodes.splice(index,1);
+            oscillator.disconnect();gain.disconnect();
+          };
+          oscillator.start(start+offset);oscillator.stop(start+offset+0.31);
+        });
+      });
+    }
+    function syncRingtone() {
+      var ringing=alive&&sipIncoming&&!incomingAutoAnswer&&receiveCall&&
+        receiveCall.state==='ringing_operator'&&!receiveCall.cancel_requested;
+      if(!ringing||!ringerEnabled||!ringtoneContext||ringtoneContext.state!=='running'){
+        stopRingtone();return;
+      }
+      if(ringtoneCallId===receiveCall.call_id&&ringtoneTimer!==null)return;
+      stopRingtone();ringtoneCallId=receiveCall.call_id;
+      ringPulse();ringtoneTimer=setInterval(ringPulse,2800);
+    }
+    function unlockRingtone() {
+      if(!alive||!ringerEnabled)return;
+      var Audio=window.AudioContext||window.webkitAudioContext;
+      if(!Audio)return;
+      try{
+        if(!ringtoneContext||ringtoneContext.state==='closed'){
+          ringtoneContext=new Audio();
+          ringtoneContext.addEventListener('statechange',function(){drawAgent();});
+        }
+        if(ringtoneContext.state==='running'){drawAgent();return;}
+        var resumed=ringtoneContext.resume();
+        if(resumed&&resumed.then)resumed.then(function(){if(alive)drawAgent();}).catch(function(){if(alive)drawAgent();});
+      }catch(ignore){}
+    }
+    function unlockOnGesture(event) {
+      if(!event.isTrusted||event.target&&event.target.closest&&event.target.closest('.rats-agent-ringtone'))return;
+      unlockRingtone();
+    }
+    function callCard() {
+      var ctx=receiveCall&&receiveCall.context||{};
+      var type=String(ctx.entity_type||''),id=positiveId(ctx.entity_id);
+      if(['leads','contacts','companies'].indexOf(type)<0||!id){type='contacts';id=positiveId(ctx.contact_id);}
+      return id?{href:'/'+type+'/detail/'+id,label:type==='leads'?'Открыть сделку':type==='companies'?'Открыть компанию':'Открыть контакт'}:null;
     }
     function signalMediaReady() {
       if (mediaReadySent || !receiveCall || !localStream || !localStream.active || !mediaConnection) return;
@@ -363,9 +450,9 @@ define(['jquery'], function ($) {
       }
       session.on('peerconnection', function(e){bind(e.peerconnection,true);});
       bind(session.connection);
-      session.on('confirmed',function(){sipIncoming=false;callingStatus(true);agentStatus='Браузер подключён. Ожидаем клиента';drawAgent();bind(session.connection);});
+      session.on('confirmed',function(){sipIncoming=false;incomingAutoAnswer=false;callingStatus(true);agentStatus='Браузер подключён. Ожидаем клиента';drawAgent();bind(session.connection);});
       function finish(){if(sipSession!==session)return;sipSession=null;sipIncoming=false;mediaConnection=null;mediaReadySent=false;
-        receiveCall=null;agentStatus='Браузерный телефон готов';
+        receiveCall=null;incomingAutoAnswer=false;notifiedCallId=null;phoneExpanded=preferredExpanded;stopRingtone();agentStatus='Браузерный телефон готов';
         if(localStream){localStream.getTracks().forEach(function(t){t.stop();});localStream=null;}
         callingStatus(!!callId);drawAgent();draw();}
       session.on('ended',finish);session.on('failed',finish);
@@ -420,6 +507,7 @@ define(['jquery'], function ($) {
           api('/agent/invite','POST',{session_id:agentId,token:deliveredToken}).then(function(res){
             if(sipSession!==e.session)return;
             var autoAnswer=!!localStream&&res.call_id===callId;
+            incomingAutoAnswer=autoAnswer;
             receiveCall=res;call=res;mediaReadySent=false;mode='browser';
             if(!callId){callId=res.call_id;callState=res.state;errorMessage='';statusMessage='Входящий звонок';
               if(!refreshTimer)refreshTimer=setInterval(refreshCall,1800);}
@@ -439,13 +527,13 @@ define(['jquery'], function ($) {
     }
     function answer() {
       if(!sipSession||!sipIncoming)return;
-      var session=sipSession;sipIncoming=false;drawAgent();
+      var session=sipSession;sipIncoming=false;incomingAutoAnswer=false;drawAgent();
       var media=localStream?Promise.resolve(localStream):navigator.mediaDevices.getUserMedia({audio:true,video:false});
       media.then(function(stream){
         if(sipSession!==session){stream.getTracks().forEach(function(t){t.stop();});return;}
         localStream=stream;
         session.answer({mediaStream:stream,mediaConstraints:{audio:true,video:false},pcConfig:{iceServers:(webrtc&&webrtc.ice_servers)||[]}});
-      }).catch(function(){agentStatus='Разрешите доступ к микрофону';sipIncoming=true;drawAgent();});
+      }).catch(function(){if(sipSession!==session)return;agentStatus='Разрешите доступ к микрофону';sipIncoming=true;drawAgent();});
     }
     function heartbeat(){
       if(!alive||!agentLease||heartbeatInFlight)return;
@@ -467,30 +555,57 @@ define(['jquery'], function ($) {
     function drawAgent(){
       var panel=document.getElementById('rats-browser-agent');
       var host=element('rats-agent-host');
-      if(!panel){panel=document.createElement('section');panel.id='rats-browser-agent';panel.className='rats-agent';
-        panel.innerHTML='<div class="rats-label">Браузерный телефон</div><div class="rats-agent-status" role="status"></div><div class="rats-agent-client"></div>'+
-          '<button class="rats-agent-answer rats-answer" hidden>Ответить</button><button class="rats-agent-hangup rats-danger" hidden>Завершить</button>'+
-          '<button class="rats-agent-audio rats-text" hidden>Включить звук</button>'+
-          '<button class="rats-agent-availability rats-text">Перерыв</button>';
+      if(!panel){panel=document.createElement('section');panel.id='rats-browser-agent';panel.className='rats-agent rats-agent-fallback';
+        panel.setAttribute('role','region');panel.setAttribute('aria-label','Телефон RATS');
+        panel.innerHTML='<button type="button" class="rats-agent-toggle" aria-controls="rats-agent-details" aria-expanded="false">'+
+          '<span class="rats-agent-dot" aria-hidden="true"></span><span class="rats-agent-heading"><span class="rats-agent-title">Телефон RATS</span><span class="rats-agent-summary"></span></span><span class="rats-agent-chevron" aria-hidden="true"></span></button>'+
+          '<div id="rats-agent-details" class="rats-agent-details"><div class="rats-agent-status" role="status" aria-live="polite"></div><div class="rats-agent-client"></div>'+
+          '<a class="rats-agent-open" target="_blank" rel="noopener noreferrer" hidden>Открыть карточку</a>'+
+          '<div class="rats-agent-call-actions"><button type="button" class="rats-agent-answer rats-answer" hidden>Ответить</button><button type="button" class="rats-agent-hangup rats-danger" hidden>Завершить</button></div>'+
+          '<button type="button" class="rats-agent-audio rats-text" hidden>Включить звук разговора</button>'+
+          '<button type="button" class="rats-agent-ringtone rats-text">Включить звуковой звонок</button>'+
+          '<button type="button" class="rats-agent-availability rats-text">Перерыв</button></div>';
       }
-      var parent=host||document.body;
-      if(panel.parentNode!==parent)parent.appendChild(panel);
-      panel.classList.toggle('rats-agent-fallback',!host);
-      var sameCall=!!receiveCall&&receiveCall.call_id===callId;
-      safeText(panel.querySelector('.rats-agent-status'),host&&receiveCall&&!sipIncoming?'Браузер подключён':agentStatus);
-      safeText(panel.querySelector('.rats-agent-client'),receiveCall?((receiveCall.context.contact_name||'Клиент')+' '+(receiveCall.context.phone||'')):'');
-      var card=cardCache[context().key];
-      var sameContact=receiveCall&&card&&Number(card.crm_contact_id)===Number(receiveCall.context.contact_id)
-        &&normalizePhone(card.phone)===normalizePhone(receiveCall.context.phone);
-      panel.querySelector('.rats-agent-client').hidden=!!host&&sameCall&&!!sameContact;
+      if(panel.parentNode!==document.body)document.body.appendChild(panel);
+      var ringing=!!receiveCall&&sipIncoming&&!incomingAutoAnswer&&receiveCall.state==='ringing_operator'&&!receiveCall.cancel_requested;
+      if(ringing&&notifiedCallId!==receiveCall.call_id){notifiedCallId=receiveCall.call_id;phoneExpanded=true;}
+      var ctx=receiveCall&&receiveCall.context||{};
+      var summary=receiveCall?(ctx.phone||ctx.contact_name||'Текущий вызов'):
+        principal&&principal.status==='break'?'Перерыв':sipRegistered?'Готов к входящим':agentStatus;
+      var title=ringing?'Входящий звонок':receiveCall&&({connected:'Разговор',ringing_customer:'Вызываем клиента',ending:'Завершаем вызов',reconciliation_required:'Сверяем вызов'})[receiveCall.state]||'Телефон RATS';
+      safeText(panel.querySelector('.rats-agent-title'),title);
+      safeText(panel.querySelector('.rats-agent-summary'),summary);
+      safeText(panel.querySelector('.rats-agent-status'),agentStatus);
+      safeText(panel.querySelector('.rats-agent-client'),receiveCall?((ctx.contact_name||'Клиент')+' '+(ctx.phone||'')):'');
+      panel.querySelector('.rats-agent-client').hidden=!receiveCall;
       panel.querySelector('.rats-agent-answer').hidden=!sipIncoming;
-      panel.querySelector('.rats-agent-hangup').hidden=!receiveCall||!!host&&(!callId||sameCall);
+      panel.querySelector('.rats-agent-hangup').hidden=!receiveCall;
+      safeText(panel.querySelector('.rats-agent-hangup'),ringing?'Отклонить':'Завершить');
+      var link=panel.querySelector('.rats-agent-open'),card=callCard();
+      link.hidden=!card;
+      if(card){link.setAttribute('href',card.href);safeText(link,card.label);}else link.removeAttribute('href');
       var available=panel.querySelector('.rats-agent-availability');
       available.hidden=!agentLease||!!receiveCall;
       available.disabled=!!principal&&principal.status==='busy';
       safeText(available,principal&&principal.status==='break'?'Готов к звонкам':'Перерыв');
-      panel.hidden=!agentStatus||!host&&!receiveCall;
-      if(host)host.hidden=panel.hidden;
+      panel.querySelector('.rats-agent-details').hidden=!phoneExpanded;
+      panel.querySelector('.rats-agent-toggle').setAttribute('aria-expanded',String(phoneExpanded));
+      panel.querySelector('.rats-agent-toggle').setAttribute('aria-label',phoneExpanded?'Свернуть телефон RATS':'Развернуть телефон RATS');
+      safeText(panel.querySelector('.rats-agent-chevron'),phoneExpanded?'−':'+');
+      panel.classList.toggle('rats-agent-ringing',ringing);
+      panel.classList.toggle('rats-agent-connected',sipRegistered);
+      panel.hidden=!alive||!agentStatus;
+      var sound=panel.querySelector('.rats-agent-ringtone');
+      sound.disabled=!(window.AudioContext||window.webkitAudioContext);
+      safeText(sound,sound.disabled?'Звуковой звонок недоступен':
+        !ringerEnabled?'Звук звонка выключен':ringtoneContext&&ringtoneContext.state==='running'?'Звук звонка включён':'Включить звуковой звонок');
+      sound.setAttribute('aria-pressed',String(!!ringerEnabled&&!!ringtoneContext&&ringtoneContext.state==='running'));
+      sound.title='Первый клик в amoCRM или эта кнопка разрешает звуковой звонок. Звук разговора настраивается отдельно.';
+      if(host){
+        host.hidden=!agentStatus;
+        safeText(host.querySelector('.rats-phone-status'),agentStatus);
+      }
+      syncRingtone();
     }
     function agentTick(){
       if(!principal || !principal.browser_available)return;
@@ -502,6 +617,7 @@ define(['jquery'], function ($) {
       api('/calls/'+encodeURIComponent(id),'GET').then(function(res){
         if(!receiveCall||receiveCall.call_id!==id)return;
         receiveCall.state=res.cancel_requested&&res.state==='reconciliation_required'?'ending':res.state;
+        receiveCall.cancel_requested=!!res.cancel_requested;
         if(res.cancel_requested)mediaReadySent=true;
         agentStatus=({connected:'Разговор с клиентом',ringing_customer:'Вызываем клиента',ringing_operator:'Вызов менеджера'})[res.state]||agentStatus;
         if(res.state==='ended'||res.state==='failed'){
@@ -588,8 +704,16 @@ define(['jquery'], function ($) {
       var agent=document.getElementById('rats-browser-agent');
       if(agent&&agent.contains(e.target)){
         var action=e.target.closest('button');if(!action)return;
+        if(action.classList.contains('rats-agent-toggle'))setPhoneExpanded(!phoneExpanded,true);
+        if(action.classList.contains('rats-agent-ringtone')){
+          ringerEnabled=!(ringerEnabled&&ringtoneContext&&ringtoneContext.state==='running');
+          try{window.localStorage.setItem('rats.phone.sound',ringerEnabled?'on':'off');}catch(ignore){}
+          if(ringerEnabled)unlockRingtone();
+          drawAgent();
+        }
         if(action.classList.contains('rats-agent-answer'))answer();
         if(action.classList.contains('rats-agent-hangup')&&receiveCall){
+          receiveCall.cancel_requested=true;receiveCall.state='ending';drawAgent();
           api('/calls/'+encodeURIComponent(receiveCall.call_id)+'/hangup','POST',{}).catch(function(e){agentStatus=serverError(e);drawAgent();});
           if(sipSession)try{sipSession.terminate();}catch(ignore){}
         }
@@ -603,6 +727,7 @@ define(['jquery'], function ($) {
       }
       var r=document.getElementById(ROOT);if(!r||!r.contains(e.target))return;
       var t=e.target.closest&&e.target.closest('button,input');if(!t)return;
+      if(t.classList.contains('rats-open-phone')){e.preventDefault();setPhoneExpanded(true,true);}
       if(t.classList.contains('rats-start')){e.preventDefault();startCall(cardCache[context().key]);}
       if(t.classList.contains('rats-retry')&&requestBody){e.preventDefault();startCall({crm_contact_id:requestBody.crm_contact_id,phone:requestBody.phone},null,true);}
       if(t.classList.contains('rats-hangup')){e.preventDefault();hangup();}
@@ -624,7 +749,7 @@ define(['jquery'], function ($) {
         '<div class="rats-section"><div class="rats-label">Куда подключить менеджера?</div><label class="rats-radio"><input type="radio" name="rats-mode" class="rats-mode-browser" checked> В браузере amoCRM</label>' +
         '<label class="rats-radio"><input type="radio" name="rats-mode" class="rats-mode-forward"> На телефон ответственного</label>' +
         '<p class="rats-hint rats-microphone">Первый вызов поступит в браузер ответственного из карточки.</p></div>' +
-        '<div class="rats-section rats-agent-host"></div>' +
+        '<div class="rats-section rats-agent-host"><div class="rats-label">Браузерный телефон</div><div class="rats-phone-status"></div><button type="button" class="rats-open-phone rats-text">Открыть телефон</button></div>' +
         '<div class="rats-actions">' +
         '<button class="rats-start rats-primary" type="button" disabled>Позвонить клиенту</button>' +
         '<button class="rats-hangup rats-danger" type="button" disabled>Завершить разговор</button>' +
@@ -644,16 +769,17 @@ define(['jquery'], function ($) {
       var link=document.createElement('link');link.rel='stylesheet';link.href=href;link.setAttribute('data-rats-style',href);document.head.appendChild(link);
     }
     self.callbacks={
-      render:function(){alive=true;loadStyles();if(areaType(system().area)&&typeof self.render_template==='function'){
-        try{self.render_template({caption:{class_name:'rats-widget-caption'},body:'',render:template()});}
+      render:function(){alive=true;cardMounted=false;loadStyles();if(areaType(system().area)&&typeof self.render_template==='function'){
+        try{self.render_template({caption:{class_name:'rats-widget-caption'},body:'',render:template()});cardMounted=true;}
         catch(e){console.warn('RATS render error',e);}
       }return true;},
       init:function(){alive=true;
         if(!phoneActionRegistered&&typeof self.add_action==='function'){
           try{self.add_action('phone',routePhoneClick);phoneActionRegistered=true;}catch(e){console.warn('RATS phone action',e);}
         }
-        if(!timer)timer=setInterval(function(){if(document.getElementById(ROOT))syncCard(false);agentTick();},1700);
-        if(!wired){document.addEventListener('click',click,false);document.addEventListener('change',changeMode,false);wired=true;}
+        if(!timer)timer=setInterval(function(){if(cardMounted&&document.getElementById(ROOT))syncCard(false);agentTick();drawAgent();},1700);
+        if(!wired){document.addEventListener('click',click,false);document.addEventListener('change',changeMode,false);
+          document.addEventListener('pointerdown',unlockOnGesture,true);document.addEventListener('keydown',unlockOnGesture,true);wired=true;}
         autoIdentify();
         setTimeout(function(){syncCard(false);draw();},0);
         return true;},
@@ -661,10 +787,13 @@ define(['jquery'], function ($) {
       settings:function(){return true;},onSave:function(){return true;},
       // amoCRM destroys card views during navigation. The receiving phone belongs
       // to the signed-in manager's page and continues through those transitions.
-      destroy:function(){lastCardKey='';managerKey='';cardCache={};return true;}
+      destroy:function(){cardMounted=false;lastCardKey='';managerKey='';cardCache={};drawAgent();return true;}
     };
     window.addEventListener('pagehide',function(){
       alive=false;connectionEpoch++;connectingPromise=null;heartbeatInFlight=false;
+      stopRingtone();
+      if(ringtoneContext&&ringtoneContext.state==='running')ringtoneContext.suspend().catch(function(){});
+      drawAgent();
       if(timer)clearInterval(timer);
       if(refreshTimer)clearInterval(refreshTimer);
       timer=null;refreshTimer=null;
@@ -683,9 +812,9 @@ define(['jquery'], function ($) {
     });
     window.addEventListener('pageshow',function(event){
       if(!event.persisted)return;
-      alive=true;sipUA=null;sipSession=null;receiveCall=null;localStream=null;
+      alive=true;sipUA=null;sipSession=null;receiveCall=null;localStream=null;incomingAutoAnswer=false;notifiedCallId=null;phoneExpanded=preferredExpanded;
       sipRegistered=false;agentLease=false;mediaReadySent=false;mediaConnection=null;
-      if(!timer)timer=setInterval(function(){if(document.getElementById(ROOT))syncCard(false);agentTick();},1700);
+      if(!timer)timer=setInterval(function(){if(cardMounted&&document.getElementById(ROOT))syncCard(false);agentTick();drawAgent();},1700);
       if(callId&&!refreshTimer)refreshTimer=setInterval(refreshCall,1800);
       autoIdentify();
     });

@@ -14,7 +14,7 @@ function deferred(promise) {
 
 async function flush() {await vi.advanceTimersByTimeAsync(1);}
 
-function mount(handler, owner=identity) {
+function mount(handler, owner=identity, area='lcard') {
   let Constructor;
   const signed = vi.fn(options => deferred(Promise.resolve().then(() =>
     pathOf(options).endsWith('/context') ? {responsible: owner} : handler(options))));
@@ -23,7 +23,7 @@ function mount(handler, owner=identity) {
   } : {_embedded: {contacts: [{id: 123}]}}))};
   new Function('define', source)((_deps, factory) => {Constructor = factory(jquery);});
   widget = new Constructor();
-  widget.system = () => ({area: 'lcard', entity_id: 101, subdomain: 'omkr'});
+  widget.system = () => ({area, entity_id: area==='lcard'?101:null, subdomain: 'omkr'});
   widget.get_settings = () => ({ratsUrl: 'https://ats.example.invalid'});
   widget.$authorizedAjax = signed;
   widget.render_template = data => {document.body.innerHTML = data.render;};
@@ -32,12 +32,13 @@ function mount(handler, owner=identity) {
   return signed;
 }
 
-beforeEach(() => {vi.useFakeTimers(); listeners = vi.spyOn(document, 'addEventListener'); windowListeners=vi.spyOn(window,'addEventListener');});
+beforeEach(() => {vi.useFakeTimers(); window.localStorage.clear(); listeners = vi.spyOn(document, 'addEventListener'); windowListeners=vi.spyOn(window,'addEventListener');});
 afterEach(() => {
   if (widget) widget.callbacks.destroy();
   for (const [event, listener] of listeners.mock.calls) if (['click','change'].includes(event)) document.removeEventListener(event, listener, false);
+  for (const [event, listener] of listeners.mock.calls) if (['pointerdown','keydown'].includes(event)) document.removeEventListener(event, listener, true);
   for (const [event, listener] of windowListeners.mock.calls) if (['pagehide','pageshow'].includes(event)) window.removeEventListener(event, listener);
-  vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); document.body.innerHTML = '';
+  vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.innerHTML = '';
   delete window.RATSJsSIP;
   delete window.RATSPhoneWidget;
 });
@@ -289,6 +290,171 @@ it('rejects an unrelated SIP invite and waits for the real bridge before showing
   expect(signed.mock.calls.some(([value]) => pathOf(value).endsWith('/ready'))).toBe(true);
   serverState = 'connected'; await vi.advanceTimersByTimeAsync(1800);
   expect(document.querySelector('.rats-call-state').textContent).toBe('Разговор');
-  expect(document.querySelector('#rats-widget-root .rats-agent-host #rats-browser-agent')).not.toBeNull();
-  expect(document.querySelector('.rats-agent-hangup').hidden).toBe(true);
+  expect(document.querySelector('#rats-browser-agent').parentNode).toBe(document.body);
+  expect(document.querySelector('#rats-widget-root #rats-browser-agent')).toBeNull();
+  expect(document.querySelector('.rats-agent-hangup').hidden).toBe(false);
+});
+
+function receivingPhone({area='dashboard', rejectInvite=false, blockedSound=false, name='Incoming client', contact=123}={}) {
+  let ua, state='ringing_operator';
+  const oscillators=[], contexts=[];
+  class Audio {
+    constructor(){this.state='suspended';this.currentTime=0;this.destination={};this.events={};contexts.push(this);}
+    addEventListener(name,fn){this.events[name]=fn;}
+    resume(){
+      if(blockedSound)return Promise.reject(new Error('Autoplay blocked'));
+      this.state='running';this.events.statechange?.();return Promise.resolve();
+    }
+    suspend(){this.state='suspended';this.events.statechange?.();return Promise.resolve();}
+    createGain(){return {connect:vi.fn(),disconnect:vi.fn(),gain:{setValueAtTime:vi.fn(),linearRampToValueAtTime:vi.fn()}};}
+    createOscillator(){const oscillator={frequency:{value:0},connect:vi.fn(),disconnect:vi.fn(),start:vi.fn(),stop:vi.fn()};oscillators.push(oscillator);return oscillator;}
+  }
+  vi.stubGlobal('AudioContext',Audio);
+  class UA {
+    constructor(){this.events={};ua=this;this.stop=vi.fn();}
+    on(name,fn){this.events[name]=fn;}
+    start(){this.events.registered();}
+  }
+  window.RATSJsSIP={UA,WebSocketInterface:class{}};
+  const stream={active:true,getTracks:()=>[{stop:vi.fn()}]};
+  const mic=vi.fn(async()=>stream);
+  Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:mic}});
+  const call=()=>({call_id:'incoming-call',state,operator_call_token:'a'.repeat(48),is_participant:true,
+    context:{contact_id:contact,contact_name:name,phone:'+79990000101'}});
+  const signed=mount(options=>{
+    const path=pathOf(options);
+    if(path.endsWith('/me'))return {...identity,browser_available:true};
+    if(path.endsWith('/webrtc/config'))return {ready:true,wss_url:'wss://ats.example.invalid/ws',sip_uri:'sip:manager@ats.example.invalid',sip_password:'fixture'};
+    if(path.endsWith('/agent/invite')&&rejectInvite)throw {status:403};
+    if(path.endsWith('/hangup')){state='failed';return {ok:true};}
+    if(path.endsWith('/agent/invite')||path.endsWith('/calls/incoming-call'))return call();
+    return {ok:true};
+  },identity,area);
+  const events={};
+  const session={on:(name,fn)=>{(events[name]??=[]).push(fn);},answer:vi.fn(),
+    terminate:vi.fn(()=>{events.ended?.forEach(fn=>fn());})};
+  return {signed,session,mic,contexts,oscillators,
+    invite:()=>ua.events.newRTCSession({originator:'remote',session,request:{getHeader:()=> 'a'.repeat(48)}}),
+    emit:name=>events[name]?.forEach(fn=>fn()),setState:value=>{state=value;},ua:()=>ua};
+}
+
+it('registers on the pipeline without a card and expands the global phone only for an authenticated incoming call', async()=>{
+  const phone=receivingPhone();await flush();
+  expect(document.getElementById('rats-widget-root')).toBeNull();
+  const panel=document.getElementById('rats-browser-agent');
+  expect(panel.hidden).toBe(false);
+  expect(panel.parentNode).toBe(document.body);
+  expect(document.querySelector('.rats-agent-toggle').getAttribute('aria-expanded')).toBe('false');
+  phone.invite();await flush();
+  expect(document.querySelector('.rats-agent-toggle').getAttribute('aria-expanded')).toBe('true');
+  expect(document.querySelector('.rats-agent-title').textContent).toBe('Входящий звонок');
+  expect(document.querySelector('.rats-agent-client').textContent).toContain('+79990000101');
+  expect(document.querySelector('.rats-agent-answer').hidden).toBe(false);
+  expect(document.querySelector('.rats-agent-open').getAttribute('href')).toBe('/contacts/detail/123');
+  expect(document.querySelector('.rats-agent-open').target).toBe('_blank');
+  expect(phone.mic).not.toHaveBeenCalled();
+  expect(phone.signed.mock.calls.some(([o])=>pathOf(o).endsWith('/calls'))).toBe(false);
+});
+
+it('survives removal of the card, can be minimized while ringing and accepts without opening the card', async()=>{
+  const phone=receivingPhone({area:'lcard'});await flush();
+  const panel=document.getElementById('rats-browser-agent');
+  widget.callbacks.destroy();document.getElementById('rats-widget-root').remove();
+  widget.system=()=>({area:'dashboard',subdomain:'omkr'});
+  phone.invite();await flush();
+  document.querySelector('.rats-agent-toggle').click();await flush();
+  expect(document.querySelector('.rats-agent-details').hidden).toBe(true);
+  expect(document.querySelector('.rats-agent-summary').textContent).toContain('+79990000101');
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(document.querySelector('.rats-agent-details').hidden).toBe(true);
+  expect(document.getElementById('rats-browser-agent')).toBe(panel);
+  expect(phone.ua().stop).not.toHaveBeenCalled();
+  document.querySelector('.rats-agent-toggle').click();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  expect(phone.session.answer).toHaveBeenCalledOnce();
+  expect(phone.mic).toHaveBeenCalledOnce();
+});
+
+it('rings repeatedly after sound is enabled and stops immediately on answer', async()=>{
+  const phone=receivingPhone();await flush();
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  phone.invite();await flush();
+  expect(phone.oscillators.length).toBeGreaterThan(0);
+  const count=phone.oscillators.length;
+  await vi.advanceTimersByTimeAsync(2800);
+  expect(phone.oscillators.length).toBeGreaterThan(count);
+  const ringing=phone.oscillators.length;
+  document.querySelector('.rats-agent-answer').click();await flush();
+  expect(phone.oscillators.every(node=>node.stop.mock.calls.some(args=>args.length===0))).toBe(true);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(phone.oscillators).toHaveLength(ringing);
+});
+
+it('keeps the incoming controls usable when autoplay is blocked and supports declining the call', async()=>{
+  const phone=receivingPhone({blockedSound:true});await flush();
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  phone.invite();await flush();
+  expect(phone.oscillators).toHaveLength(0);
+  expect(document.querySelector('.rats-agent-ringtone').textContent).toBe('Включить звуковой звонок');
+  expect(document.querySelector('.rats-agent-answer').hidden).toBe(false);
+  document.querySelector('.rats-agent-hangup').click();await flush();
+  expect(phone.session.terminate).toHaveBeenCalledOnce();
+  expect(phone.signed.mock.calls.filter(([o])=>pathOf(o).endsWith('/incoming-call/hangup'))).toHaveLength(1);
+});
+
+it('stops sound when the caller cancels and alerts again for the next incoming session', async()=>{
+  const phone=receivingPhone();await flush();
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  phone.invite();await flush();
+  const count=phone.oscillators.length;
+  phone.setState('failed');await vi.advanceTimersByTimeAsync(1800);
+  expect(phone.session.terminate).toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(phone.oscillators).toHaveLength(count);
+  expect(document.querySelector('.rats-agent-title').textContent).toBe('Телефон RATS');
+  phone.setState('ringing_operator');phone.invite();await flush();
+  expect(document.querySelector('.rats-agent-details').hidden).toBe(false);
+  expect(phone.oscillators.length).toBeGreaterThan(count);
+});
+
+it('does not disclose or ring an invite rejected by the signed API', async()=>{
+  const phone=receivingPhone({rejectInvite:true});await flush();
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  phone.invite();await flush();
+  expect(phone.session.terminate).toHaveBeenCalledOnce();
+  expect(phone.oscillators).toHaveLength(0);
+  expect(document.querySelector('.rats-agent-client').textContent).toBe('');
+  expect(document.querySelector('.rats-agent-details').hidden).toBe(true);
+});
+
+it('renders caller data as text and omits the card link when the CRM contact is unknown', async()=>{
+  const phone=receivingPhone({name:'<img src=x onerror=alert(1)>',contact:null});await flush();
+  phone.invite();await flush();
+  expect(document.querySelector('.rats-agent-client').textContent).toContain('<img');
+  expect(document.querySelector('.rats-agent-client img')).toBeNull();
+  expect(document.querySelector('.rats-agent-open').hidden).toBe(true);
+});
+
+it('remembers muted ringing and lets the operator enable it during an incoming call', async()=>{
+  window.localStorage.setItem('rats.phone.sound','off');
+  const phone=receivingPhone();await flush();phone.invite();await flush();
+  expect(document.querySelector('.rats-agent-ringtone').textContent).toBe('Звук звонка выключен');
+  expect(phone.oscillators).toHaveLength(0);
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  expect(phone.oscillators.length).toBeGreaterThan(0);
+  const count=phone.oscillators.length;
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(phone.oscillators).toHaveLength(count);
+  expect(window.localStorage.getItem('rats.phone.sound')).toBe('off');
+});
+
+it('does not resurrect incoming controls when microphone permission fails after the caller hung up', async()=>{
+  const phone=receivingPhone();let reject;
+  phone.mic.mockImplementation(()=>new Promise((_resolve,rejection)=>{reject=rejection;}));
+  await flush();phone.invite();await flush();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  phone.emit('ended');reject(new Error('Permission denied'));await flush();
+  expect(document.querySelector('.rats-agent-answer').hidden).toBe(true);
+  expect(document.querySelector('.rats-agent-title').textContent).toBe('Телефон RATS');
 });

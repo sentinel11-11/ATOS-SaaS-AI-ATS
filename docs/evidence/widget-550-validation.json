@@ -1,0 +1,35 @@
+{
+  "widget_version": "5.5.0",
+  "recorded_date": "2026-12-02",
+  "frontend": {
+    "test_files": 9,
+    "tests": 63,
+    "failures": 0,
+    "build": "passed"
+  },
+  "chromium_notifications": {
+    "result": "passed",
+    "audio": "real Chromium Web Audio with user activation policy",
+    "scope": "Shipped widget and CSS; fixture CRM SDK/API and SIP sessions. No PSTN or production amoCRM/VPS calls.",
+    "scenarios": [
+      "initial pipeline load without any card",
+      "incoming auto-expansion",
+      "collapse while ringing",
+      "real ringtone start and stop",
+      "SPA navigation during incoming call",
+      "card link opens a separate tab",
+      "answer without opening card",
+      "decline and subsequent incoming call"
+    ]
+  },
+  "archive_check": "passed",
+  "backend_protocol": "unchanged, version 3",
+  "new_migrations": false,
+  "production_deployment": "Not performed; replace ZIP in the existing private integration and reload all amoCRM tabs.",
+  "full_native_sip_turn_suite": "Not rerun in this environment; Docker CLI unavailable. Existing fixture expectations updated for global phone.",
+  "sha256": {
+    "amo-widget/script.js": "30a591272b8d30070f91dde4aaa2c6e26d0b96be003487cb717c6e3b58a01262",
+    "amo-widget/style.css": "659107e82458a8eb806af6eae962f60d86f852fb3ce136e0a2f90d21a1397e4e",
+    "widget.zip": "7271dddb8bd7eff0d6b4571f961e30da254363c0726638c852a242efa024bc76"
+  }
+}

@@ -30,13 +30,34 @@
 #rats-widget-root .rats-footer{background:#0a1218;text-align:center;padding:9px 4px;font-size:9px;letter-spacing:.2px;color:#7f909d}
 #rats-widget-root [hidden]{display:none!important}
 
-.rats-agent-status{font-size:11px;color:#a9d8cb;overflow-wrap:anywhere}
-.rats-agent-client{font-weight:600;margin:8px 0;overflow-wrap:anywhere}
+.rats-phone-status{font-size:11px;color:#a9d8cb;overflow-wrap:anywhere}
+.rats-agent-status{font-size:12px;color:#a9d8cb;overflow-wrap:anywhere}
+.rats-agent-client{font-size:15px;font-weight:600;margin:10px 0;overflow-wrap:anywhere}
 .rats-agent button{width:100%;margin-top:6px}
 .rats-agent[hidden],.rats-agent [hidden]{display:none!important}
-.rats-agent-fallback{position:fixed;bottom:18px;right:18px;z-index:99999;width:270px;box-sizing:border-box;padding:14px;background:#101922;color:#f1f4f7;border:1px solid #354757;border-radius:10px;box-shadow:0 4px 20px #0008;font:12px/1.45 Arial,sans-serif}
+.rats-agent-fallback{position:fixed;bottom:18px;right:18px;z-index:2147483000;width:310px;max-width:calc(100vw - 24px);box-sizing:border-box;background:#101922;color:#f1f4f7;border:1px solid #354757;border-radius:10px;box-shadow:0 4px 20px #0008;font:12px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;overflow:hidden}
+.rats-agent-fallback *{box-sizing:border-box}
 .rats-agent-fallback .rats-label{font-size:11px;color:#a2afbd;margin-bottom:5px}
 .rats-agent-fallback button{display:block;border:1px solid #354757;border-radius:7px;cursor:pointer;padding:9px;font-size:12px;font-weight:700}
+.rats-agent-fallback button:focus-visible,.rats-agent-fallback a:focus-visible{outline:2px solid #ff9463;outline-offset:2px}
+.rats-agent-fallback .rats-agent-toggle{display:flex;align-items:center;gap:10px;padding:12px 14px;margin:0;border:0;border-radius:0;background:#101922;color:#f1f4f7;text-align:left}
+.rats-agent-heading{display:flex;flex-direction:column;flex:1;min-width:0}
+.rats-agent-title{font-size:13px;font-weight:700}
+.rats-agent-summary{font-size:11px;font-weight:400;color:#b1bfcb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rats-agent-chevron{font-size:21px;font-weight:400;color:#b1bfcb}
+.rats-agent-dot{display:block;flex:none;width:9px;height:9px;border-radius:50%;background:#db9678}
+.rats-agent-connected .rats-agent-dot{background:#59cfaa}
+.rats-agent-ringing{border-color:#ff9463}
+.rats-agent-ringing .rats-agent-title{color:#ffb095}
+.rats-agent-ringing .rats-agent-dot{background:#ff9463;animation:rats-incoming-pulse 1.2s ease-in-out infinite}
+.rats-agent-details{padding:12px 14px 14px;border-top:1px solid #30404e}
+.rats-agent-open{display:block;margin:10px 0;color:#ffb095;text-decoration:underline;font-size:12px}
+.rats-agent-call-actions{display:flex;gap:8px}
+.rats-agent-call-actions button{flex:1;min-width:0}
 .rats-agent-fallback .rats-answer{background:#106f5b;border-color:#209e84;color:white}
 .rats-agent-fallback .rats-danger{background:#4a2831;border-color:#a95b6a;color:#ffe0e0}
 .rats-agent-fallback .rats-text{background:transparent;color:#adbbc3;text-decoration:underline}
+.rats-agent-fallback button:disabled{opacity:.5;cursor:default}
+@keyframes rats-incoming-pulse{50%{box-shadow:0 0 0 5px #ff946333}}
+@media(prefers-reduced-motion:reduce){.rats-agent-ringing .rats-agent-dot{animation:none}}
+@media(max-width:480px){.rats-agent-fallback{right:12px;bottom:12px}}

@@ -2,5 +2,6 @@
   "name": "atos-native-widget-test",
   "private": true,
   "version": "1.0.0",
+  "scripts": {"test:notifications": "node widget_notifications.cjs"},
   "devDependencies": {"playwright": "1.62.1"}
 }
