@@ -35,7 +35,7 @@ if [[ -e "$marker" ]]; then
   [[ ! -L "$marker" && "$(cat "$marker")" == "$tenant_id" ]] || { echo 'Another customer installation already owns this server.' >&2; exit 1; }
   [[ ! -e /etc/ats-beta/customer-install.complete ]] || { echo 'Customer already installed. Use update-beta.sh for application updates.' >&2; exit 1; }
 else
-  if [[ -e /etc/ats-beta/ats.env || -e /etc/asterisk/pjsip.conf ]]; then
+  if [[ -e /etc/ats-beta/ats.env || -e /etc/asterisk || -L /etc/asterisk || -e /etc/nginx/sites-available/ats-customer ]] || command -v asterisk >/dev/null; then
     echo 'Existing ATS/Asterisk configuration found. Render a bundle for review; do not run the initial installer on this server.' >&2
     exit 1
   fi

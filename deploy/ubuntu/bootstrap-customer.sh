@@ -12,9 +12,9 @@ source /etc/os-release
 }
 config="$(realpath "$2")"
 [[ "$(stat -c %a "$config")" == 600 ]] || { echo 'Set chmod 600 on the private customer profile.' >&2; exit 1; }
-[[ ! -e /etc/ats-beta/ats.env && ! -e /etc/asterisk/pjsip.conf ]] || {
+if [[ -e /etc/ats-beta/ats.env || -e /etc/asterisk || -L /etc/asterisk ]] || command -v asterisk >/dev/null; then
   echo 'This entry point is for a new VPS. Preserve the existing ATS/Asterisk configuration.' >&2; exit 1;
-}
+fi
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 apt-get update
 apt-get install -y --no-install-recommends git python3 ca-certificates

@@ -31,8 +31,10 @@ cat >/usr/bin/apt-get <<'SCRIPT'
 printf 'apt-get %s\n' "$*" >>/tmp/customer-events
 if ! id asterisk >/dev/null 2>&1; then adduser -D -h /var/lib/asterisk asterisk; fi
 mkdir -p /etc/asterisk /var/lib/asterisk/agi-bin
+cp /tmp/asterisk-command /usr/bin/asterisk
+chmod +x /usr/bin/asterisk
 SCRIPT
-cat >/usr/bin/asterisk <<'SCRIPT'
+cat >/tmp/asterisk-command <<'SCRIPT'
 #!/bin/sh
 case "$2" in
   'core show settings') printf 'AGI Scripts directory: /var/lib/asterisk/agi-bin\n' ;;
@@ -99,7 +101,7 @@ fi
 PYTHON
 chmod +x /opt/ats-beta/.venv/bin/python
 SCRIPT
-chmod +x /usr/bin/python3 /usr/bin/systemctl /usr/bin/apt-get /usr/bin/asterisk /usr/bin/usermod /usr/bin/runuser /usr/bin/certbot /usr/bin/nginx /usr/bin/curl
+chmod +x /usr/bin/python3 /usr/bin/systemctl /usr/bin/apt-get /usr/bin/usermod /usr/bin/runuser /usr/bin/certbot /usr/bin/nginx /usr/bin/curl
 
 # Certificate failure leaves the bundle reusable; no completed marker is written.
 if bash /opt/ats-beta/deploy/ubuntu/install-customer.sh --bundle /input/bundle; then exit 1; fi
