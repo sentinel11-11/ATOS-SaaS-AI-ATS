@@ -1,0 +1,36 @@
+{
+  "recorded_date": "2026-12-02",
+  "backend": {"tests": 454, "failures": 0, "seconds": 128.72},
+  "frontend": {"tests": 86, "test_files": 14, "failures": 0, "production_build": "passed"},
+  "customer_setup_tests": {
+    "tests": 21,
+    "scenarios": [
+      "One private profile generates all 15 caller IDs, inbound routes and independent credentials",
+      "Registration and IP-auth configurations have the expected authentication references",
+      "Pool duplicates, config injection and invalid profile values fail before rendering",
+      "Generated configuration hashes and private permissions are verified",
+      "Real PostgreSQL provisioning creates the customer, operators and verified number pool",
+      "Resuming initialization preserves passwords and refuses other existing tenants",
+      "Export preserves file contents and symlinks without following external targets",
+      "Online SQLite snapshot restores consistently without unrelated live WAL/SHM",
+      "Export refuses overwriting an existing archive or capturing its own output",
+      "Offline installer control-flow fixture resumes after certificate failure and rejects rerunning completed or foreign installations"
+    ]
+  },
+  "native_asterisk": {
+    "tests": 2,
+    "result": "passed",
+    "image": "andrius/asterisk:20@sha256:05391d46660b1dcadd193e265758fb06a785ad484b7add2a0cb0ba5e50a76929",
+    "network": "none; dummy SIP destination is loopback port 9",
+    "modes": ["registration", "ip"],
+    "pool_numbers_per_mode": 15,
+    "endpoints_per_mode": 17,
+    "checks": "Generated PJSIP endpoints, phone AOR, inbound dialplan, registration object and disabled chan_sip",
+    "live_calls_placed": false
+  },
+  "static_checks": {"ruff": "passed", "shell_syntax": "passed", "git_diff_check": "passed"},
+  "deployment_kit": "Public ZIP contains only bootstrap script, example profile, exporter, instructions and source revision; no generated customer credentials",
+  "production_VPS_export": "Not performed; user runs exporter on VPS",
+  "full_Ubuntu_installation": "Not executed on a real VPS; service/package flow tested with controlled stubs in an offline disposable container",
+  "provider_registration": "No live provider was contacted; runtime registration must be checked with the customer's actual SIP credentials"
+}

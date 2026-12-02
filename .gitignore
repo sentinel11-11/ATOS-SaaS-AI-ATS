@@ -20,3 +20,8 @@ var/
 *.dump
 *.pcap*
 *.sqlite*
+
+# Private per-customer deployment profiles and server exports
+customer.json
+customer-bundle/
+asterisk-export*.tar.gz*

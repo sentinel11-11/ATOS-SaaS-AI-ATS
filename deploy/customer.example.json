@@ -1,0 +1,20 @@
+{
+  "customer_name": "Название клиента",
+  "domain": "ats.company.example",
+  "email": "admin@company.example",
+  "public_ip": "203.0.113.10",
+  "channels": 3,
+  "calls_enabled": false,
+  "sip": {
+    "server": "95.128.224.47",
+    "port": 5060,
+    "auth_mode": "registration",
+    "username": "REPLACE_SIP_LOGIN",
+    "password": "REPLACE_SIP_PASSWORD",
+    "networks": ["95.128.224.47/32"],
+    "numbers": ["+79990001001", "+79990001002"]
+  },
+  "operators": [
+    {"name": "Оператор 1", "extension": "711"}
+  ]
+}
