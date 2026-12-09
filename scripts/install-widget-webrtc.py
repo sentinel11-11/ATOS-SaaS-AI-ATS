@@ -2,6 +2,7 @@
 
 import argparse
 import grp
+import hashlib
 import io
 import json
 import os
@@ -105,27 +106,118 @@ def environment(original, domain):
     return "\n".join(lines + [f'{key}="{value}"' for key, value in updates.items()]) + "\n"
 
 
-def export_devices(env_file, private_output):
+def export_devices(env_file, private_output, *, quiet=False):
     project = Path(__file__).resolve().parents[1]
     # runuser inherits root's working directory. Settings checks .env even when
     # the explicit service env file has already been loaded; /root is not
     # searchable by ats-beta. Change cwd before dropping privileges, and keep
     # caller-relative paths absolute so their meaning does not change.
-    subprocess.run([
+    command = [
         "runuser", "-u", "ats-beta", "--", str(project / ".venv/bin/python"),
         str(project / "scripts/provision-webrtc-devices.py"),
         "--env-file", str(env_file.resolve()), "--private-output", str(private_output.resolve()),
-    ], cwd=project, check=True)
+    ]
+    options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE} if quiet else {}
+    if quiet:
+        command.append("--allow-empty")
+    subprocess.run(command, cwd=project, check=True, **options)
+
+
+def sync_settings(env_file, asterisk_dir):
+    info = env_file.stat()
+    if env_file.is_symlink() or not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o007:
+        raise PreparationError("The beta environment file must be private and regular")
+    values = dotenv_values(stream=io.StringIO(env_file.read_text()), interpolate=False)
+    if str(values.get("ATS_WEBRTC_ENABLED", "")).lower() not in {"true", "1", "on", "yes"}:
+        return None
+    target, pjsip = asterisk_dir / "pjsip-ats-beta-webrtc.conf", asterisk_dir / "pjsip.conf"
+    if (any(path.is_symlink() or not path.is_file() for path in (target, pjsip))
+        or not target.read_text().startswith(MARKER)
+        or with_include(pjsip.read_text(), target.name) != pjsip.read_text()):
+        raise PreparationError("Prepare the managed WebRTC include before enabling automatic provisioning")
+    domain = values.get("ATS_WEBRTC_SIP_DOMAIN", "")
+    render_devices([], domain)
+    return domain
+
+
+def sync_devices(env_file, asterisk_dir, state_dir):
+    """Only replace the managed endpoint include; reload PJSIP core, never the trunk module."""
+    domain = sync_settings(env_file, asterisk_dir)
+    if domain is None:
+        return False
+    account, group = pwd.getpwnam("ats-beta"), grp.getgrnam("asterisk")
+    with tempfile.TemporaryDirectory(prefix="ats-webrtc-", dir="/tmp") as directory:
+        os.chown(directory, account.pw_uid, account.pw_gid)
+        private = Path(directory) / "devices.json"
+        export_devices(env_file, private, quiet=True)
+        devices = json.loads(private.read_text())
+        content = render_devices(devices, domain)
+    target = asterisk_dir / "pjsip-ats-beta-webrtc.conf"
+    digest = hashlib.sha256(content.encode()).hexdigest() + "\n"
+    if state_dir.is_symlink():
+        raise PreparationError("The synchronization state directory must not be a symbolic link")
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    applied = state_dir / "applied.sha256"
+    if applied.is_symlink():
+        raise PreparationError("The synchronization state must not be a symbolic link")
+    if target.read_text() == content and applied.is_file() and applied.read_text() == digest:
+        return False
+    write_private(target, content, 0, group.gr_gid, 0o640)
+    # Endpoint/auth/AOR objects all belong to res_pjsip. No HTTP, dialplan,
+    # transport or outbound-registration configuration is rewritten/restarted.
+    result = subprocess.run(["asterisk", "-rx", "module reload res_pjsip.so"],
+                            capture_output=True, text=True, timeout=15, check=True)
+    if "Module 'res_pjsip.so' reloaded successfully" not in result.stdout:
+        raise PreparationError("Asterisk did not confirm the browser endpoint reload; automatic retry is pending")
+    expected = {device["endpoint"] for device in devices}
+    if expected:
+        for objects in ("endpoints", "auths", "aors"):
+            loaded = subprocess.run(["asterisk", "-rx", f"pjsip show {objects}"],
+                                    capture_output=True, text=True, timeout=10, check=True)
+            if not expected.issubset(set(re.findall(r"ats-web-[a-f0-9]{12,32}", loaded.stdout))):
+                raise PreparationError("Asterisk has not loaded all browser devices; automatic retry is pending")
+    # Write only after successful reload. A failed reload is retried even when
+    # the include was already written by the previous attempt.
+    write_private(applied, digest, 0, 0, 0o600)
+    print(f"Browser endpoints synchronized: {len(devices)}. No calls or service restarts.")
+    return True
+
+
+def install_auto_sync(env_file, asterisk_dir):
+    if sync_settings(env_file, asterisk_dir) is None:
+        print("Automatic browser provisioning skipped: WebRTC is disabled.")
+        return
+    project = Path(__file__).resolve().parents[1]
+    units = ["ats-beta-webrtc-sync.service", "ats-beta-webrtc-sync.timer"]
+    for name in units:
+        write_private(Path("/etc/systemd/system") / name,
+                      (project / "deploy/ubuntu" / name).read_text(), 0, 0, 0o644)
+    subprocess.run(["systemd-analyze", "verify", *[f"/etc/systemd/system/{name}" for name in units]], check=True)
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "enable", "--now", units[1]], check=True)
+    subprocess.run(["systemctl", "start", units[0]], check=True)
+    print("Automatic browser provisioning enabled for new and existing operators.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=Path("/etc/ats-beta/ats.env"))
     parser.add_argument("--asterisk-dir", type=Path, default=Path("/etc/asterisk"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sync", action="store_true", help="Synchronize existing managed browser endpoints only")
+    mode.add_argument("--install-auto-sync", action="store_true", help="Enable automatic browser provisioning")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run as root with /opt/ats-beta/.venv/bin/python")
     try:
+        if args.sync:
+            sync_devices(args.env_file, args.asterisk_dir, Path("/run/ats-beta-webrtc-sync"))
+            return
+        if args.install_auto_sync:
+            if args.env_file != Path("/etc/ats-beta/ats.env") or args.asterisk_dir != Path("/etc/asterisk"):
+                raise PreparationError("Automatic service installation requires the standard deployment paths")
+            install_auto_sync(args.env_file, args.asterisk_dir)
+            return
         info = args.env_file.stat()
         if args.env_file.is_symlink() or stat.S_IMODE(info.st_mode) & 0o007:
             raise PreparationError("The beta environment file must be private and regular")

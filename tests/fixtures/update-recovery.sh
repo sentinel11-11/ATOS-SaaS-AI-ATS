@@ -60,6 +60,8 @@ if test "$1" = -m && test "$2" = alembic; then
   printf 'alembic upgrade\n' >>/tmp/update-events
 elif test "$1" = scripts/prepare-retention-storage.py; then
   printf 'storage permissions prepared\n' >>/tmp/update-events
+elif test "$1" = scripts/install-widget-webrtc.py && test "$2" = --install-auto-sync; then
+  printf 'automatic browser provisioning checked\n' >>/tmp/update-events
 else
   exit 11
 fi
@@ -89,6 +91,7 @@ test "$(stat -c %U /tmp/external-interpreter)" = root
 grep -Fxq 'uv repaired' /tmp/update-events
 grep -Fxq 'alembic upgrade' /tmp/update-events
 grep -Fxq 'storage permissions prepared' /tmp/update-events
+grep -Fxq 'automatic browser provisioning checked' /tmp/update-events
 grep -Fxq 'unit verified' /tmp/update-events
 grep -Fxq 'health probe' /tmp/update-events
 test -s /var/lib/ats-beta/backups/*/ats_beta.dump

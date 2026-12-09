@@ -1,0 +1,182 @@
+"""Real PJSIP reload, SIP authentication and live Local-channel preservation.
+
+Build tests/native/Dockerfile.ubuntu as ats-regression-asterisk-ubuntu:24.04,
+then run explicitly with PYTHONPATH=tests:tests/native and ATS_TEST_DATABASE_URL.
+The container has no external network; no real calls are placed.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+from test_customer_setup import module
+from test_customer_setup import profile as profile_fixture
+from test_webrtc_autoprovision import auto_config as auto_config_fixture
+from test_webrtc_autoprovision import operator_command
+from test_webrtc_setup import script
+
+profile, auto_config = profile_fixture, auto_config_fixture
+
+REGISTER = r'''
+import hashlib, json, re, socket
+from uuid import uuid4
+device = json.load(open('/input/test-device.json'))
+username, password = device['username'], device['password']
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(('127.0.0.1', 0))
+sock.settimeout(4)
+port = sock.getsockname()[1]
+uri = 'sip:ats.example.invalid'
+call = uuid4().hex
+def exchange(cseq, auth=''):
+    message = (f'REGISTER {uri} SIP/2.0\r\n'
+        f'Via: SIP/2.0/UDP 127.0.0.1:{port};rport;branch=z9hG4bK{uuid4().hex}\r\n'
+        f'From: <sip:{username}@ats.example.invalid>;tag={call}\r\n'
+        f'To: <sip:{username}@ats.example.invalid>\r\nCall-ID: {call}\r\n'
+        f'CSeq: {cseq} REGISTER\r\nContact: <sip:{username}@127.0.0.1:{port}>\r\n'
+        f'Expires: 300\r\n{auth}Content-Length: 0\r\n\r\n')
+    sock.sendto(message.encode(), ('127.0.0.1', 5060))
+    return sock.recv(16384).decode()
+challenge = exchange(1)
+assert challenge.startswith('SIP/2.0 401'), challenge.splitlines()[0]
+header = next(line for line in challenge.splitlines() if line.lower().startswith('www-authenticate:'))
+fields = dict(re.findall(r'(\w+)="([^"]*)"', header))
+nonce, realm, cnonce = fields['nonce'], fields['realm'], uuid4().hex
+def md5(text): return hashlib.md5(text.encode()).hexdigest()
+ha1, ha2 = md5(f'{username}:{realm}:{password}'), md5(f'REGISTER:{uri}')
+extra = ''
+if fields.get('qop'):
+    digest = md5(f'{ha1}:{nonce}:00000001:{cnonce}:auth:{ha2}')
+    extra = f', qop=auth, nc=00000001, cnonce="{cnonce}"'
+else:
+    digest = md5(f'{ha1}:{nonce}:{ha2}')
+if fields.get('opaque'): extra += f', opaque="{fields["opaque"]}"'
+auth = (f'Authorization: Digest username="{username}", realm="{realm}", nonce="{nonce}", '
+        f'uri="{uri}", response="{digest}", algorithm=MD5{extra}\r\n')
+answer = exchange(2, auth)
+assert answer.startswith('SIP/2.0 200'), answer.splitlines()[0]
+print('SIP digest registration succeeded')
+'''
+
+
+def test_new_operator_registers_without_restarting_calls_or_changing_existing_devices(
+    logged, auto_config, factory, tenants, profile, tmp_path, monkeypatch,
+):
+    project = Path(__file__).parents[2]
+    profile["sip"].update(server="127.0.0.2", port=9, networks=["127.0.0.2/32"], auth_mode="ip")
+    bundle = tmp_path / "bundle"
+    module("customer-setup.py").render(profile, bundle)
+    for path in (project / "deploy/asterisk").glob("extensions-ats-beta*.conf"):
+        shutil.copy(path, bundle / path.name)
+    installer = script("install-widget-webrtc.py")
+    target = bundle / "pjsip-ats-beta-webrtc.conf"
+    target.write_text(installer.render_devices([], "ats.example.invalid"))
+    pjsip = bundle / "pjsip.conf"
+    pjsip.write_text(installer.with_include(pjsip.read_text(), target.name))
+    (bundle / "extensions.conf").write_text(
+        "[sync-keepalive]\nexten=>s,1,Answer()\nsame=>n,Wait(120)\nsame=>n,Hangup()\n")
+    (bundle / "http.conf").write_text("[general]\nenabled=yes\nbindaddr=127.0.0.1\nbindport=8088\n")
+    (bundle / "asterisk.conf").write_text(
+        "[directories]\nastetcdir=/input\nastmoddir=/usr/lib/asterisk/modules\n"
+        "astvarlibdir=/var/lib/asterisk\nastdatadir=/usr/share/asterisk\nastdbdir=/tmp\n"
+        "astlogdir=/tmp\nastrundir=/tmp\nastspooldir=/var/spool/asterisk\n[options]\nverbose=2\n")
+    (bundle / "logger.conf").write_text("[logfiles]\nconsole=notice,warning,error\n")
+    (bundle / "register.py").write_text(REGISTER)
+    config = tmp_path / "ats.env"
+    config.write_text("\n".join(f"{key}={value}" for key, value in {
+        "ATS_DATABASE_URL": os.environ["ATS_TEST_DATABASE_URL"],
+        "ATS_TELEPHONY_TENANT_ID": tenants[0], "ATS_AMO_TENANT_ID": tenants[0],
+        "ATS_CONNECTION_ENCRYPTION_KEY": os.environ["ATS_CONNECTION_ENCRYPTION_KEY"],
+        "ATS_WEBRTC_ENABLED": "true", "ATS_WEBRTC_SIP_DOMAIN": "ats.example.invalid",
+    }.items()) + "\n")
+    config.chmod(0o600)
+    state = tmp_path / "state"
+    run = subprocess.run
+    name = "ats-webrtc-provision-" + uuid4().hex[:10]
+    run(["docker", "run", "-d", "--network", "none", "--name", name, "--mount",
+         f"type=bind,src={bundle},dst=/input,readonly", "--entrypoint", "asterisk",
+         "ats-regression-asterisk-ubuntu:24.04", "-f", "-n", "-C", "/input/asterisk.conf"],
+        check=True, capture_output=True)
+
+    def cli(command):
+        result = run(["docker", "exec", name, "asterisk", "-C", "/input/asterisk.conf", "-rx", command],
+                     capture_output=True, text=True)
+        with (tmp_path / "cli.log").open("a") as output:
+            output.write(command + "\n" + result.stdout + result.stderr)
+        return result.stdout
+
+    def channels():
+        return [row for row in cli("core show channels concise").splitlines() if "!" in row]
+
+    def service_run(command, **kwargs):
+        if command[:4] == ["runuser", "-u", "ats-beta", "--"]:
+            return run(command[4:], **kwargs)
+        if command[:2] == ["asterisk", "-rx"]:
+            command = ["docker", "exec", name, "asterisk", "-C", "/input/asterisk.conf", "-rx", command[2]]
+        return run(command, **kwargs)
+
+    # Keep real private writes and the real unprivileged SQL exporter. The host
+    # test user cannot chown root files; the container runs isolated Asterisk.
+    account = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid(), gr_gid=os.getegid())
+    monkeypatch.setattr(installer.pwd, "getpwnam", lambda value: account)
+    monkeypatch.setattr(installer.grp, "getgrnam", lambda value: account)
+    write = installer.write_private
+    monkeypatch.setattr(installer, "write_private", lambda path, contents, uid, gid, mode:
+                        write(path, contents, os.geteuid(), os.getegid(), mode))
+    monkeypatch.setattr(installer.subprocess, "run", service_run)
+    provision = script("provision-webrtc-devices.py").provision
+    before = {path.name: path.read_bytes() for path in bundle.glob("*.conf") if path != target}
+
+    def register(device):
+        (bundle / "test-device.json").write_text(json.dumps(device))
+        result = run(["docker", "exec", name, "python3", "/input/register.py"],
+                     capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    try:
+        deadline = time.monotonic() + 20
+        while "mcm-cli-9990001015" not in cli("pjsip show endpoints"):
+            assert time.monotonic() < deadline, "Asterisk did not load the initial configuration"
+            time.sleep(0.2)
+        cli("core waitfullybooted")
+        assert "20.6.0" in run(["docker", "exec", name, "asterisk", "-V"], capture_output=True, text=True).stdout
+        created = logged.post("/api/v2/users/save", json=operator_command(extension="711"))
+        assert created.status_code == 200, created.text
+        assert installer.sync_devices(config, bundle, state)
+        with factory.begin() as db:
+            original = provision(db, tenants[0])
+        register(original[0])
+        cli("channel originate Local/s@sync-keepalive/n application Wait 120")
+        deadline = time.monotonic() + 5
+        while True:
+            current_channels = channels()
+            if len(current_channels) == 2 and all("!Up!" in row for row in current_channels):
+                break
+            assert time.monotonic() < deadline, "The isolated keepalive call did not start"
+            time.sleep(0.1)
+        channel_ids = {row.split("!")[-1] for row in current_channels}
+        added = logged.post("/api/v2/users/save", json=operator_command(login="mikhail", extension="777"))
+        assert added.status_code == 200, added.text
+        assert installer.sync_devices(config, bundle, state)
+        with factory.begin() as db:
+            current = provision(db, tenants[0])
+        assert len(current) == 16 and all(device in current for device in original)
+        fresh = next(device for device in current if device not in original)
+        register(fresh)
+        register(original[0])
+        assert {row.split("!")[-1] for row in channels()} == channel_ids
+        assert not installer.sync_devices(config, bundle, state)
+        assert logged.post("/api/v2/users/delete", json={"id": added.json()["id"]}).status_code == 200
+        assert installer.sync_devices(config, bundle, state)
+        assert fresh["endpoint"] not in cli("pjsip show endpoints")
+        register(original[0])
+        assert {row.split("!")[-1] for row in channels()} == channel_ids
+        assert all((bundle / filename).read_bytes() == contents for filename, contents in before.items())
+    finally:
+        (tmp_path / "asterisk.log").write_text(run(["docker", "logs", name], capture_output=True, text=True).stdout)
+        run(["docker", "rm", "-f", name], check=True, capture_output=True)

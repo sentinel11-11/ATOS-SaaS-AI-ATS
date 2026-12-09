@@ -5,8 +5,10 @@ import hashlib
 import hmac
 import json
 import re
+import secrets
 import time
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from cryptography.fernet import InvalidToken
 from sqlalchemy import select
@@ -42,6 +44,19 @@ def devices_for(db, tenant_id, operator_id):
 def device_for(db, tenant_id, operator_id, session_id=None):
     devices = devices_for(db, tenant_id, operator_id)
     return next((device for device in devices if session_id is None or device.agent_session_id == session_id), None)
+
+
+def provision_devices(db, operator):
+    """Fill missing session slots. Caller holds the tenant lock; never rotate a secret."""
+    db.flush()
+    existing = {device.slot: device for device in db.scalars(select(OperatorDevice).where(
+        OperatorDevice.tenant_id == operator.tenant_id, OperatorDevice.operator_id == operator.id,
+    ))}
+    for slot in range(SESSION_SLOTS):
+        if slot not in existing:
+            endpoint = "ats-web-" + (operator.id.hex if slot == 0 else uuid4().hex)
+            existing[slot] = save_device(db, operator, endpoint, endpoint, secrets.token_urlsafe(36), slot)
+    return [existing[slot] for slot in range(SESSION_SLOTS) if existing[slot].enabled]
 
 
 def pending_calls(db, operator):

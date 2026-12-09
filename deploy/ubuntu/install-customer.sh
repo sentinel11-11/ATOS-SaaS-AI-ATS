@@ -94,6 +94,7 @@ assert_asterisk_idle
 systemctl restart asterisk ats-beta-return-call.service
 wait_asterisk_ready
 install -d -m 0755 /var/www/ats-acme /etc/nginx/sites-available /etc/nginx/sites-enabled
+.venv/bin/python scripts/install-widget-webrtc.py --install-auto-sync
 install -m 0644 "$bundle/nginx-http.conf" /etc/nginx/sites-available/ats-customer
 if [[ -L /etc/nginx/sites-enabled/default && "$(readlink -f /etc/nginx/sites-enabled/default)" == /etc/nginx/sites-available/default ]]; then
   rm /etc/nginx/sites-enabled/default

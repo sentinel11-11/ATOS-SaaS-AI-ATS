@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for new ATOS browser phones
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+Unit=ats-beta-webrtc-sync.service
+
+[Install]
+WantedBy=timers.target

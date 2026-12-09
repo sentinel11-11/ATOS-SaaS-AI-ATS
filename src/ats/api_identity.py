@@ -102,6 +102,10 @@ def write_user(db, p, data, user_id=None):
         )
         if not data.active:
             operator.status = "offline"
+        elif settings().webrtc_enabled and settings().telephony_tenant_id == p.tenant_id:
+            from ats.webrtc import provision_devices
+
+            provision_devices(db, operator)
     elif operator:
         operator.status = "offline"
     audit(db, p, "user.saved", user.id)

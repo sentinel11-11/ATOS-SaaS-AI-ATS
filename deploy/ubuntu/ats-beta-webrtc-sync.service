@@ -1,0 +1,24 @@
+[Unit]
+Description=ATOS automatic browser phone provisioning
+After=postgresql.service asterisk.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/ats-beta
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/ats-beta/.venv/bin/python scripts/install-widget-webrtc.py --sync
+TimeoutStartSec=45
+RuntimeDirectory=ats-beta-webrtc-sync
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/etc/asterisk
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
