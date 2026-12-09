@@ -22,6 +22,7 @@ from ats.models import (
     Audit,
     BlacklistEntry,
     CallbackAffinity,
+    CallerNumber,
     CallLeg,
     Campaign,
     CampaignItem,
@@ -30,6 +31,7 @@ from ats.models import (
     OperatorDevice,
     Outbox,
     QueueEntry,
+    Tenant,
     User,
     WidgetCall,
     now,
@@ -181,6 +183,59 @@ def browser_agent(factory, widget, monkeypatch):
             json={"session_id": ident, **extra}, headers=widget["headers"])
         assert response.status_code == 200, response.text
     return ident
+
+
+@pytest.mark.parametrize("active_status", [None, "prepared", "dispatching", "accepted", "answered", "unknown"])
+def test_customer_pool_repair_preserves_history_and_allows_one_channel_browser_call(
+    factory, widget, browser_agent, active_status,
+):
+    from ats.provisioning import repair_caller_pool
+
+    with factory.begin() as db:
+        db.get(Tenant, widget["tenant_id"]).max_channels = 1
+        db.add(Audit(tenant_id=widget["tenant_id"], actor_id=None,
+                     entity_id=widget["tenant_id"], action="deployment.initialized"))
+        number = db.scalar(select(CallerNumber))
+        number.phone = "+7" + number.phone
+        number_id = number.id
+    call_id = create(widget, payload(mode="browser", protocol_version=3))["call_id"]
+    widget["client"].post(f"/api/v1/amo/widget/v2/calls/{call_id}/start", headers=widget["headers"])
+    worker = Worker(factory)
+    worker.schedule()
+    with factory.begin() as db:
+        attempt = db.scalar(select(Attempt))
+        attempt_id = attempt.id
+        frozen_route = dict(attempt.route_snapshot)
+        assert attempt.caller_number == "+79990000101"
+        if active_status:
+            attempt.status = active_status
+    if active_status:
+        from ats.domain import Problem
+
+        with pytest.raises(Problem, match="caller_pool_repair_requires_idle"):
+            repair_caller_pool(factory, widget["tenant_id"])
+        with factory() as db:
+            assert db.get(CallerNumber, number_id).phone == "+79990000101"
+        return
+    assert worker.telephony()
+    with factory() as db:
+        assert db.get(Attempt, attempt_id).reason == "callback_route_invalid"
+    assert not widget["provider"].originates
+    assert repair_caller_pool(factory, widget["tenant_id"])["normalized"] == 1
+    with factory() as db:
+        old = db.get(Attempt, attempt_id)
+        assert old.caller_number == "+79990000101" and old.route_snapshot == frozen_route
+        assert db.get(CallerNumber, number_id).phone == "9990000101"
+    next_call = create(widget, payload(mode="browser", protocol_version=3))["call_id"]
+    widget["client"].post(f"/api/v1/amo/widget/v2/calls/{next_call}/start", headers=widget["headers"])
+    worker.schedule()
+    assert worker.telephony()
+    with factory() as db:
+        new = db.scalar(select(Attempt).where(Attempt.id != attempt_id))
+        assert new.status == "accepted" and new.channel_units == 1
+        assert new.caller_number == "9990000101"
+        assert new.route_snapshot["endpoint"] == "mcm-cli-9990000101"
+    assert len(widget["provider"].originates) == 1
 
 
 def test_agent_lease_serializes_tabs_and_cannot_be_stolen_while_busy(factory, widget, browser_agent):
@@ -402,6 +457,19 @@ def test_widget_queued_hangup_prevents_allocation(factory, widget):
 def test_widget_checks_card_phone_and_does_not_import_consent(widget):
     response = widget["client"].post("/api/v1/amo/widget/v2/calls", json=payload(phone="+79990001001"), headers=widget["headers"])
     assert response.status_code == 409 and response.json()["error"] == "contact_phone_mismatch"
+
+
+@pytest.mark.parametrize("crm_phone", ["9990000101", "999 000-01-01", "8 (999) 000-01-01"])
+def test_widget_accepts_equivalent_live_crm_phone_without_refresh_loop(factory, widget, crm_phone):
+    widget["raw_contact"]["custom_fields_values"][0]["values"][0]["value"] = crm_phone
+    data = payload()
+    created = create(widget, data)
+    assert create(widget, data)["call_id"] == created["call_id"]
+    with factory() as db:
+        call = db.get(WidgetCall, UUID(created["call_id"]))
+        assert call.crm_context["phone"] == "+79990000101"
+        assert db.get(Contact, widget["contact_id"]).phone == "+79990000101"
+        assert db.scalar(select(func.count()).select_from(Contact)) == 1
 
 
 def test_widget_binds_an_admitted_manual_contact_after_crm_verification(factory, widget):

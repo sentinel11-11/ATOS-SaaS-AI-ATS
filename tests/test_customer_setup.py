@@ -11,8 +11,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from ats.models import CallerNumber, Operator, Tenant, User
-from ats.provisioning import CustomerSeed, provision
+from ats.domain import Problem
+from ats.models import Audit, CallerNumber, Operator, Tenant, User
+from ats.provisioning import CustomerSeed, provision, repair_caller_pool
 from ats.security import hasher
 
 ROOT = Path(__file__).parents[1]
@@ -141,6 +142,9 @@ def test_customer_provisioning_fills_pool_and_is_resumable_without_resetting_pas
         assert len(numbers) == 15 and all(
             row.verified and row.enabled and row.provider == "multicom_ami" for row in numbers
         )
+        assert {row.phone for row in numbers} == {phone[-10:] for phone in profile["sip"]["numbers"]}
+        pjsip = (folder / "pjsip-ats-customer.conf").read_text()
+        assert all(f"[mcm-cli-{row.phone}]" in pjsip for row in numbers)
         admin = db.scalar(select(User).where(User.role == "admin"))
         assert hasher.verify(admin.password_hash, command.admin_password.get_secret_value())
         original_hash = admin.password_hash
@@ -165,6 +169,58 @@ def test_provisioning_never_claims_an_existing_customer(factory, tenants, profil
     with factory() as db:
         assert db.scalar(select(func.count()).select_from(Tenant)) == 2
         assert db.scalar(select(func.count()).select_from(CallerNumber)) == 0
+
+
+@pytest.fixture
+def seeded_customer(factory, profile, tmp_path):
+    module("customer-setup.py").render(profile, tmp_path / "bundle")
+    command = CustomerSeed.model_validate_json((tmp_path / "bundle/seed.json").read_bytes())
+    provision(factory, command)
+    return command.tenant_id
+
+
+def test_repair_preserves_pool_ids_settings_credentials_and_other_tenants(factory, seeded_customer):
+    other_id = uuid4()
+    with factory.begin() as db:
+        rows = list(db.scalars(select(CallerNumber)))
+        original = {row.id: row.phone for row in rows}
+        for row in rows:
+            row.phone = "+7" + row.phone
+            row.daily_limit, row.cooldown_seconds = 99, 123
+        db.add(Tenant(id=other_id, name="Other tenant"))
+        db.flush()
+        db.add(CallerNumber(tenant_id=other_id, phone="+79990001001", provider="multicom_ami"))
+        passwords = dict(db.execute(select(User.id, User.password_hash)).all())
+    assert repair_caller_pool(factory, seeded_customer)["normalized"] == 15
+    assert repair_caller_pool(factory, seeded_customer)["normalized"] == 0
+    with factory() as db:
+        rows = list(db.scalars(select(CallerNumber).where(CallerNumber.tenant_id == seeded_customer)))
+        assert {row.id: row.phone for row in rows} == original
+        assert all(row.daily_limit == 99 and row.cooldown_seconds == 123 for row in rows)
+        assert dict(db.execute(select(User.id, User.password_hash)).all()) == passwords
+        assert db.scalar(select(CallerNumber.phone).where(CallerNumber.tenant_id == other_id)) == "+79990001001"
+        assert db.scalar(select(func.count()).select_from(Audit).where(
+            Audit.action == "deployment.caller_pool_normalized",
+        )) == 15
+
+
+@pytest.mark.parametrize("provider", ["multicom_ami", "megafon_vats"])
+def test_repair_rejects_collisions_without_partial_changes(factory, seeded_customer, provider):
+    with factory.begin() as db:
+        first = db.scalar(select(CallerNumber).order_by(CallerNumber.phone))
+        phone = first.phone
+        first.phone = "+7" + phone
+        db.add(CallerNumber(tenant_id=seeded_customer, phone=phone, provider=provider))
+    with pytest.raises(Problem, match="caller_pool_repair"):
+        repair_caller_pool(factory, seeded_customer)
+    with factory() as db:
+        assert db.scalar(select(CallerNumber.id).where(CallerNumber.phone == "+7" + phone))
+        assert not db.scalar(select(Audit.id).where(Audit.action == "deployment.caller_pool_normalized"))
+
+
+def test_repair_requires_initial_install_marker(factory, tenants):
+    with pytest.raises(Problem, match="caller_pool_repair_requires_customer_deployment"):
+        repair_caller_pool(factory, tenants[0])
 
 
 def test_export_preserves_configs_and_symlinks_without_following_external_files(tmp_path):

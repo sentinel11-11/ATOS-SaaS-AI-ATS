@@ -24,6 +24,11 @@ def phone_from_import(value: str) -> str:
     digits = value.removeprefix("+")
     if not re.fullmatch(r"[0-9]{8,15}", digits):
         raise ValueError("Invalid imported phone")
+    # amoCRM can store Russian mobile numbers without their country code.
+    # Match the widget's 9XXXXXXXXX -> +79XXXXXXXXX conversion, while leaving
+    # explicitly international +numbers intact.
+    if not value.startswith("+") and len(digits) == 10 and digits.startswith("9"):
+        digits = "7" + digits
     if len(digits) == 11 and digits.startswith("8"):
         digits = "7" + digits[1:]
     return phone_e164("+" + digits)
