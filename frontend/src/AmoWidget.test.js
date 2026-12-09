@@ -332,12 +332,14 @@ function receivingPhone({area='dashboard', rejectInvite=false, blockedSound=fals
   },identity,area);
   const events={};
   const pcEvents={};
-  const session={connection:{connectionState:'new',addEventListener:(name,fn)=>{pcEvents[name]=fn;}},
+  let mediaSources=[];
+  const session={connection:{connectionState:'new',addEventListener:(name,fn)=>{pcEvents[name]=fn;},
+    getReceivers:()=>[{track:{kind:'audio'},getSynchronizationSources:()=>mediaSources}]},
     on:(name,fn)=>{(events[name]??=[]).push(fn);},answer:vi.fn(),
     terminate:vi.fn(()=>{events.ended?.forEach(fn=>fn());})};
   return {signed,session,mic,contexts,oscillators,
     invite:()=>ua.events.newRTCSession({originator:'remote',session,request:{getHeader:()=> 'a'.repeat(48)}}),
-    remoteTrack:()=>pcEvents.track({streams:[{getTracks:()=>[]}]}),
+    remoteTrack:()=>{mediaSources=[{source:1}];pcEvents.track({streams:[{getTracks:()=>[]}]} );},
     emit:name=>events[name]?.forEach(fn=>fn()),setState:value=>{state=value;},ua:()=>ua};
 }
 
@@ -437,6 +439,57 @@ it('rings repeatedly after sound is enabled and stops immediately on answer', as
   expect(phone.oscillators.every(node=>node.stop.mock.calls.some(args=>args.length===0))).toBe(true);
   await vi.advanceTimersByTimeAsync(6000);
   expect(phone.oscillators).toHaveLength(ringing);
+});
+
+it('plays local outgoing ringback and stops as soon as conversation audio starts', async()=>{
+  vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
+  const phone=receivingPhone();await flush();
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  phone.invite();await flush();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  phone.emit('confirmed');phone.setState('ringing_customer');
+  await vi.advanceTimersByTimeAsync(1800);
+  const tones=()=>phone.oscillators.filter(node=>node.frequency.value===425);
+  expect(tones()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(tones()).toHaveLength(2);
+  phone.remoteTrack();await flush();await vi.advanceTimersByTimeAsync(100);
+  expect(tones().every(node=>node.stop.mock.calls.some(args=>args.length===0))).toBe(true);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(tones()).toHaveLength(2);
+  expect(document.querySelector('.rats-agent-audio-warning').hidden).toBe(true);
+});
+
+it.each(['connected','failed','ending'])('stops outgoing ringback when the call becomes %s', async(state)=>{
+  const phone=receivingPhone();await flush();
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  phone.invite();await flush();document.querySelector('.rats-agent-answer').click();await flush();
+  phone.emit('confirmed');phone.setState('ringing_customer');
+  await vi.advanceTimersByTimeAsync(1800);
+  expect(phone.oscillators.some(node=>node.frequency.value===425)).toBe(true);
+  phone.setState(state);await vi.advanceTimersByTimeAsync(1800);
+  const count=phone.oscillators.length;
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(phone.oscillators).toHaveLength(count);
+  expect(phone.oscillators.every(node=>node.stop.mock.calls.some(args=>args.length===0))).toBe(true);
+});
+
+it('keeps outgoing ringback during silent early RTP and stops on audible customer audio', async()=>{
+  vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
+  const phone=receivingPhone();await flush();
+  const stats=(level)=>new Map([['audio',{type:'inbound-rtp',kind:'audio',audioLevel:level,packetsReceived:100}]]);
+  phone.session.connection.getStats=vi.fn(async()=>stats(0));
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  phone.invite();await flush();document.querySelector('.rats-agent-answer').click();await flush();
+  phone.emit('confirmed');phone.setState('ringing_customer');phone.remoteTrack();await flush();
+  await vi.advanceTimersByTimeAsync(6800);
+  const tones=()=>phone.oscillators.filter(node=>node.frequency.value===425);
+  expect(tones()).toHaveLength(2);
+  phone.session.connection.getStats.mockResolvedValue(stats(0.2));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(tones().every(node=>node.stop.mock.calls.some(args=>args.length===0))).toBe(true);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(tones()).toHaveLength(2);
 });
 
 it('keeps the incoming controls usable when autoplay is blocked and supports declining the call', async()=>{

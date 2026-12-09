@@ -1,0 +1,6 @@
+# Native regression image matching the Ubuntu 24.04 customer installation.
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends asterisk python3 && rm -rf /var/lib/apt/lists/*
+# Keep the native fixture's module path while using Ubuntu's package layout.
+RUN mkdir -p /usr/lib/asterisk && ln -s /usr/lib/x86_64-linux-gnu/asterisk/modules /usr/lib/asterisk/modules

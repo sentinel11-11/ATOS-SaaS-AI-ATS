@@ -17,6 +17,7 @@ class Peer:
         self.sip.bind(("127.0.0.1", 5070))
         self.dialogs = {}
         self.mode = os.environ.get("CALLBACK_PEER_MODE", "bridge")
+        self.answer_delay = float(os.environ.get("CALLBACK_PEER_ANSWER_DELAY", "0"))
         self.lock = threading.RLock()
         self.state = {"mode": self.mode, "invites": [], "media_received": {"operator": False, "customer": False}, "rtp_packets": 0}
 
@@ -68,7 +69,13 @@ class Peer:
                 sample = 0xD5  # A-law silence following a short greeting.
             if role == "customer" and self.mode == "amd_unsure" and int(elapsed / .12) % 2:
                 sample = 0xD5
-            send(bytes([sample]) * 160)
+            # A non-silent 500 Hz fixture tone lets the browser assert decoded
+            # audio after ringback, rather than merely counting SRTP packets.
+            audio = bytes([sample]) * 160
+            if role == "customer" and self.mode == "browser":
+                audio = bytes([0xD5, 0xF5, 0xE5, 0x95, 0x85, 0xB5, 0xA5, 0xB5,
+                               0xD5, 0x75, 0x65, 0x15, 0x05, 0x35, 0x25, 0x35]) * 10
+            send(audio)
             if role == "operator" and self.mode == "legacy_dtmf" and elapsed > 1 and not dtmf_sent:
                 event_stamp = timestamp
                 for index, duration in enumerate([160, 320, 480, 800, 800, 800]):
@@ -144,13 +151,14 @@ class Peer:
                         "address": address,
                     }
                 dialog = self.dialogs[ident]
-                if self.mode == "ringback" and role == "customer" and not dialog.get("answered"):
+                if ((self.mode == "ringback" or self.answer_delay > 0)
+                    and role == "customer" and not dialog.get("answered")):
                     # The carrier sends neither 180 nor early media. Asterisk
                     # must still supply audible ringback before the final 200.
                     self.reply(data, address, "100 Trying", tag="fixture-" + role)
                     self.state["customer_ringing"] = True
                     self.save()
-                    time.sleep(2)
+                    time.sleep(self.answer_delay or 2)
                     self.state["customer_answered"] = True
                     dialog["answered"] = True
                     self.save()

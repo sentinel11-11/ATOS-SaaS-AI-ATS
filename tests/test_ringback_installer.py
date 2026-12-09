@@ -9,8 +9,8 @@ installer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(installer)
 
 
-def files(tmp_path):
-    original = (ROOT / "tests/fixtures/mobile-callback-v4.conf").read_bytes()
+def files(tmp_path, version="v4"):
+    original = (ROOT / f"tests/fixtures/mobile-callback-{version}.conf").read_bytes()
     prefix = b"[ats-beta]\n[ats-beta-answer]\n[ats-beta-echo]\nexten => s,1,Echo()\n\n"
     paths = [tmp_path / "extensions-ats-beta.conf", tmp_path / "extensions-ats-beta-callback.conf"]
     paths[0].write_bytes(prefix + original)
@@ -20,8 +20,9 @@ def files(tmp_path):
     return paths, prefix
 
 
-def test_ringback_updates_both_inline_and_included_contexts_with_private_backups(tmp_path):
-    paths, prefix = files(tmp_path)
+@pytest.mark.parametrize("version", ["v4", "v5"])
+def test_ringback_updates_both_inline_and_included_contexts_with_private_backups(tmp_path, version):
+    paths, prefix = files(tmp_path, version)
     before = [path.read_bytes() for path in paths]
     backups = installer.install(paths)
     assert [path.read_bytes() for path in backups] == before
@@ -30,7 +31,8 @@ def test_ringback_updates_both_inline_and_included_contexts_with_private_backups
     published = installer.callback.SOURCE.read_bytes().strip()
     assert paths[0].read_bytes().strip() == prefix + published
     assert paths[1].read_bytes().strip() == published
-    assert b",30,r(ring)b(ats-beta-callback-created^s^1(customer))" in published
+    assert b",30,${ATS_CALLBACK_RINGBACK}b(ats-beta-callback-created^s^1(customer))" in published
+    assert b'ExecIf($["${ATS_BROWSER_CALL}" = "1"]?Set(ATS_CALLBACK_RINGBACK=))' in published
     assert installer.install(paths) == []
 
 

@@ -1,6 +1,7 @@
 """Opt-in native test: PYTHONPATH=tests pytest tests/native/callback_smoke.py."""
 
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -16,7 +17,7 @@ from test_mobile_callback import start
 from ats.config import settings
 from ats.models import Attempt, CallLeg, Contact, InboundCall, Operator, Outbox, now
 
-IMAGE = "andrius/asterisk:20@sha256:05391d46660b1dcadd193e265758fb06a785ad484b7add2a0cb0ba5e50a76929"
+IMAGE = os.environ.get("ATS_NATIVE_ASTERISK_IMAGE", "andrius/asterisk:20@sha256:05391d46660b1dcadd193e265758fb06a785ad484b7add2a0cb0ba5e50a76929")
 
 
 @pytest.fixture
@@ -25,7 +26,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
     folder = tmp_path / "native"
     folder.mkdir()
     mode = getattr(request, "param", "bridge")
-    data_dir = "/usr/share/asterisk" if mode == "vps_sound_layout" else "/var/lib/asterisk"
+    data_dir = os.environ.get("ATS_NATIVE_ASTERISK_DATA_DIR", "/usr/share/asterisk" if mode == "vps_sound_layout" else "/var/lib/asterisk")
     (folder / "asterisk.conf").write_text(
         "[directories]\nastetcdir=/input\nastmoddir=/usr/lib/asterisk/modules\n"
         f"astvarlibdir=/var/lib/asterisk\nastdatadir={data_dir}\nastdbdir=/tmp\nastlogdir=/tmp\n"
@@ -72,7 +73,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
         (folder / "http-widget.conf").write_text("[general](+)\nenabled=yes\nbindaddr=0.0.0.0\nbindport=8088\n")
     (folder / "extensions.conf").write_text(
         (root / "deploy/asterisk/extensions-ats-beta.conf").read_text() + "\n" +
-        (root / "deploy/asterisk/extensions-ats-beta-callback.conf").read_text())
+        Path(os.environ.get("ATS_NATIVE_CALLBACK_DIALPLAN", str(root / "deploy/asterisk/extensions-ats-beta-callback.conf"))).read_text())
     shutil.copy(Path(__file__).with_name("sip_callback_peer.py"), folder / "sip_peer.py")
     sounds = folder / "sounds/ats-beta"
     sounds.mkdir(parents=True)
@@ -84,7 +85,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
         "docker", "run", "-d", "--name", name,
         "-p", "127.0.0.1::5038", "-p", "127.0.0.1::8088", "--mount", f"type=bind,src={folder},dst=/input,readonly",
         "--entrypoint", "sh", IMAGE, "-c",
-        "mkdir -p /usr/share/asterisk; cp -a /var/lib/asterisk/. /usr/share/asterisk/; "
+        "mkdir -p /usr/share/asterisk; cp -an /var/lib/asterisk/. /usr/share/asterisk/; "
         "mkdir -p /var/spool/asterisk/monitor/ats-beta /var/lib/asterisk/sounds/ats-beta; "
         "cp /input/sounds/ats-beta/* /var/lib/asterisk/sounds/ats-beta/; "
         "exec asterisk -f -n -C /input/asterisk.conf",
@@ -108,6 +109,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
             time.sleep(0.1)
         subprocess.run([
             "docker", "exec", "-d", "-e", f"CALLBACK_PEER_MODE={getattr(request, 'param', 'bridge')}",
+            "-e", f"CALLBACK_PEER_ANSWER_DELAY={8 if mode == 'browser' and widget.get('ringback') else 0}",
             name, "python3", "/input/sip_peer.py",
         ], check=True)
         time.sleep(0.3)

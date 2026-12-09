@@ -64,6 +64,14 @@ server.on('upgrade',(req,socket,head)=>{
       // Force the real relay path on every runner; production keeps the normal ICE policy.
       window.RTCPeerConnection=function(...args){const pc=new Original({...args[0],iceTransportPolicy:'relay'},args[1]);window.peers.push(pc);pc.addEventListener('connectionstatechange',()=>console.log('PC',pc.connectionState,pc.iceConnectionState));return pc;};
       window.RTCPeerConnection.prototype=Original.prototype;
+      const NativeAudio=window.AudioContext;window.callProgressFrequencies=[];
+      window.AudioContext=class extends NativeAudio {
+        createOscillator(){
+          const node=super.createOscillator(),start=node.start.bind(node);
+          node.start=(...args)=>{window.callProgressFrequencies.push(node.frequency.value);return start(...args);};
+          return node;
+        }
+      };
     },{port,token,receiver});
     await page.addScriptTag({content:fs.readFileSync(path.join(cfg.root,'amo-widget/script.js'),'utf8')});
     await page.addStyleTag({content:fs.readFileSync(path.join(cfg.root,'amo-widget/style.css'),'utf8')});
@@ -87,6 +95,15 @@ server.on('upgrade',(req,socket,head)=>{
       await recipient.evaluate(()=>{window.widget.callbacks.destroy();history.pushState({},'', '/contacts/list');});
       await recipient.locator('.rats-agent-answer').click();
     }
+    if(cfg.ringback&&!cfg.serverRingbackReference){
+      await page.waitForFunction(()=>window.callProgressFrequencies.includes(425),null,{timeout:12000});
+      const received=await page.evaluate(async()=>{
+        let packets=0;for(const pc of peers)for(const stat of (await pc.getStats()).values())
+          if(stat.type==='inbound-rtp')packets+=stat.packetsReceived||0;
+        return packets;
+      });
+      if(received)throw Error('Browser ringback must be local, without server-generated RTP before answer');
+    }
     await page.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Разговор',null,{timeout:25000});
     if(parallel){
       await parallel.locator('.rats-start').click();
@@ -108,7 +125,8 @@ server.on('upgrade',(req,socket,head)=>{
       for(const pc of window.peers){
         const report=await pc.getStats();
         for(const stat of report.values()){
-          if(['inbound-rtp','outbound-rtp'].includes(stat.type))rows.push({type:stat.type,received:stat.packetsReceived||0,sent:stat.packetsSent||0});
+          if(['inbound-rtp','outbound-rtp'].includes(stat.type))rows.push({type:stat.type,received:stat.packetsReceived||0,sent:stat.packetsSent||0,
+            energy:stat.totalAudioEnergy||0,samples:stat.jitterBufferEmittedCount||0,concealed:stat.concealedSamples||0});
           if(stat.type==='transport'&&stat.selectedCandidatePairId){const pair=report.get(stat.selectedCandidatePairId);const candidate=pair&&report.get(pair.localCandidateId);if(candidate&&candidate.candidateType==='relay')relay=true;}
         }
       }
@@ -119,6 +137,16 @@ server.on('upgrade',(req,socket,head)=>{
       console.log('media statistics',JSON.stringify(stats));
       if(!result.relay)throw Error('Selected ICE candidate must use the TURN relay');
       if(!stats.some(s=>s.type==='inbound-rtp'&&s.received>5)||!stats.some(s=>s.type==='outbound-rtp'&&s.sent>5))throw Error('Bidirectional browser SRTP not established');
+    }
+    if(cfg.ringback){
+      const before=(await mediaStats(mediaPage)).rows.find(row=>row.type==='inbound-rtp');
+      await mediaPage.waitForTimeout(2500);
+      const after=(await mediaStats(mediaPage)).rows.find(row=>row.type==='inbound-rtp');
+      console.log('decoded voice after ringback',JSON.stringify({before,after}));
+      if(!before||!after||after.energy<=before.energy+.001||after.samples<=before.samples)
+        throw Error('Customer audio is not decoded after ringback');
+      if(!await mediaPage.evaluate(()=>{const audio=document.querySelector('audio');return audio&&!audio.paused&&audio.currentTime>0;}))
+        throw Error('Conversation audio element is not playing');
     }
     if(cfg.disconnect){
       await page.close();

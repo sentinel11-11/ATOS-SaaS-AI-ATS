@@ -58,7 +58,7 @@ def test_installer_restores_first_file_when_second_write_fails(tmp_path, monkeyp
     assert os.stat(env).st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize("version", ["v1", "v2", "v3", "v4"])
+@pytest.mark.parametrize("version", ["v1", "v2", "v3", "v4", "v5"])
 def test_installer_upgrades_exact_published_version_and_keeps_echo_and_private_backup(tmp_path, version):
     dialplan, env = tmp_path / "extensions.conf", tmp_path / "ats.env"
     prefix = "[ats-beta]\n[ats-beta-answer]\n[ats-beta-echo]\nexten => s,1,Echo()\n\n"

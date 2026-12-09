@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.5.1';
+    var VERSION = '5.5.2';
     var ROOT = 'rats-widget-root';
     var alive = false;
     var wired = false;
@@ -47,6 +47,8 @@ define(['jquery'], function ($) {
     var remoteAudio = null;
     var playbackBlocked = false;
     var playbackRequest = 0;
+    var remoteAudioReceived = false;
+    var mediaProbeInFlight = false;
     var errorMessage = '';
     var statusMessage = 'Выберите режим и нажмите «Позвонить клиенту»';
     var localStream = null;
@@ -63,6 +65,7 @@ define(['jquery'], function ($) {
     var notifiedCallId = null;
     var ringtoneContext = null;
     var ringtoneTimer = null;
+    var ringbackMediaTimer = null;
     var ringtoneCallId = null;
     var ringtoneNodes = [];
     var ringerEnabled = true;
@@ -378,42 +381,77 @@ define(['jquery'], function ($) {
     }
     function stopRingtone() {
       if(ringtoneTimer!==null)clearInterval(ringtoneTimer);
+      if(ringbackMediaTimer!==null)clearInterval(ringbackMediaTimer);
+      ringbackMediaTimer=null;
       ringtoneTimer=null;ringtoneCallId=null;
       ringtoneNodes.splice(0).forEach(function(node){
         try{node.stop();}catch(ignore){}
         try{node.disconnect();}catch(ignore){}
       });
     }
-    function ringPulse(preview) {
+    function hasRemoteAudio() {
+      if(remoteAudioReceived)return true;
+      var pc=mediaConnection;
+      if(!pc)return false;
+      if(pc.getStats){
+        if(!mediaProbeInFlight){
+          mediaProbeInFlight=true;
+          Promise.resolve().then(function(){return pc.getStats();}).then(function(report){
+            if(pc!==mediaConnection)return;
+            report.forEach(function(stat){
+              if(stat.type==='inbound-rtp'&&(stat.kind||stat.mediaType)==='audio'&&
+                (typeof stat.audioLevel==='number'?stat.audioLevel>0.001:stat.totalAudioEnergy>0.000001))remoteAudioReceived=true;
+            });
+            if(remoteAudioReceived)stopRingtone();
+          }).catch(function(){}).finally(function(){if(pc===mediaConnection)mediaProbeInFlight=false;});
+        }
+        return false;
+      }
+      if(!pc.getReceivers)return false;
+      try{
+        remoteAudioReceived=pc.getReceivers().some(function(receiver){
+          return receiver.track&&receiver.track.kind==='audio'&&receiver.getSynchronizationSources&&
+            receiver.getSynchronizationSources().length>0;
+        });
+      }catch(ignore){}
+      return remoteAudioReceived;
+    }
+    function ringPulse(preview, outgoing) {
       if(!ringtoneContext||ringtoneContext.state!=='running')return;
       var start=ringtoneContext.currentTime;
-      [0,0.42].forEach(function(offset){
-        [440,480].forEach(function(frequency){
+      var duration=outgoing?1:0.3;
+      (outgoing?[0]:[0,0.42]).forEach(function(offset){
+        (outgoing?[425]:[440,480]).forEach(function(frequency){
           var oscillator=ringtoneContext.createOscillator(),gain=ringtoneContext.createGain();
           oscillator.frequency.value=frequency;
           gain.gain.setValueAtTime(0,start+offset);
           gain.gain.linearRampToValueAtTime(0.035,start+offset+0.02);
-          gain.gain.setValueAtTime(0.035,start+offset+0.25);
-          gain.gain.linearRampToValueAtTime(0,start+offset+0.3);
+          gain.gain.setValueAtTime(0.035,start+offset+duration-0.05);
+          gain.gain.linearRampToValueAtTime(0,start+offset+duration);
           oscillator.connect(gain);gain.connect(ringtoneContext.destination);
           if(!preview)ringtoneNodes.push(oscillator);
           oscillator.onended=function(){
             var index=ringtoneNodes.indexOf(oscillator);if(index>=0)ringtoneNodes.splice(index,1);
             oscillator.disconnect();gain.disconnect();
           };
-          oscillator.start(start+offset);oscillator.stop(start+offset+0.31);
+          oscillator.start(start+offset);oscillator.stop(start+offset+duration+0.01);
         });
       });
     }
     function syncRingtone() {
       var ringing=alive&&sipIncoming&&!incomingAutoAnswer&&receiveCall&&
         receiveCall.state==='ringing_operator'&&!receiveCall.cancel_requested;
-      if(!ringing||!ringerEnabled||!ringtoneContext||ringtoneContext.state!=='running'){
+      var outgoing=alive&&receiveCall&&sipSession&&!sipIncoming&&!receiveCall.cancel_requested&&
+        receiveCall.state==='ringing_customer'&&!hasRemoteAudio();
+      if((!ringing&&!outgoing)||!ringerEnabled||!ringtoneContext||ringtoneContext.state!=='running'){
         stopRingtone();return;
       }
-      if(ringtoneCallId===receiveCall.call_id&&ringtoneTimer!==null)return;
-      stopRingtone();ringtoneCallId=receiveCall.call_id;
-      ringPulse();ringtoneTimer=setInterval(ringPulse,2800);
+      var key=(outgoing?'outgoing:':'incoming:')+receiveCall.call_id;
+      if(ringtoneCallId===key&&ringtoneTimer!==null)return;
+      stopRingtone();ringtoneCallId=key;
+      ringPulse(false,outgoing);
+      ringtoneTimer=setInterval(function(){ringPulse(false,outgoing);},outgoing?5000:2800);
+      if(outgoing)ringbackMediaTimer=setInterval(function(){if(hasRemoteAudio())stopRingtone();},100);
     }
     function unlockRingtone(test) {
       if(!alive||(!ringerEnabled&&!test))return;
@@ -447,7 +485,7 @@ define(['jquery'], function ($) {
         .catch(function(e){mediaReadySent=false;setError(serverError(e));});
     }
     function sessionAttach(session, isIncoming) {
-      sipSession=session; sipIncoming=!!isIncoming; playbackBlocked=false; draw();
+      sipSession=session; sipIncoming=!!isIncoming; playbackBlocked=false; remoteAudioReceived=false; mediaProbeInFlight=false; draw();
       var authoritativeConnection=null;
       function bind(pc,fromEvent) {
         if(!pc)return;
@@ -468,7 +506,7 @@ define(['jquery'], function ($) {
       bind(session.connection);
       session.on('confirmed',function(){sipIncoming=false;incomingAutoAnswer=false;callingStatus(true);agentStatus='Браузер подключён. Ожидаем клиента';drawAgent();bind(session.connection);});
       function finish(){if(sipSession!==session)return;sipSession=null;sipIncoming=false;mediaConnection=null;mediaReadySent=false;
-        playbackBlocked=false;if(remoteAudio)remoteAudio.srcObject=null;
+        playbackBlocked=false;remoteAudioReceived=false;mediaProbeInFlight=false;if(remoteAudio)remoteAudio.srcObject=null;
         receiveCall=null;incomingAutoAnswer=false;notifiedCallId=null;phoneExpanded=preferredExpanded;stopRingtone();agentStatus='Браузерный телефон готов';
         if(localStream){localStream.getTracks().forEach(function(t){t.stop();});localStream=null;}
         callingStatus(!!callId);drawAgent();draw();}
