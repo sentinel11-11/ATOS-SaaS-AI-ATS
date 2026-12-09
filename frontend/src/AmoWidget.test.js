@@ -34,6 +34,8 @@ function mount(handler, owner=identity, area='lcard') {
 
 beforeEach(() => {vi.useFakeTimers(); window.localStorage.clear(); listeners = vi.spyOn(document, 'addEventListener'); windowListeners=vi.spyOn(window,'addEventListener');});
 afterEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async()=>({ok:true})));
+  window.dispatchEvent(new Event('pagehide'));
   if (widget) widget.callbacks.destroy();
   for (const [event, listener] of listeners.mock.calls) if (['click','change'].includes(event)) document.removeEventListener(event, listener, false);
   for (const [event, listener] of listeners.mock.calls) if (['pointerdown','keydown'].includes(event)) document.removeEventListener(event, listener, true);
@@ -132,6 +134,58 @@ it('refreshes the responsible and forwarding number while the same card stays op
   await vi.advanceTimersByTimeAsync(5200);
   expect(document.querySelector('.rats-user').textContent).toBe('Renat');
   expect(document.querySelector('.rats-forward').textContent).toBe('+7***2000');
+});
+
+it('clears a removed forwarding number and keeps the selected phone mode through a card rerender', async()=>{
+  const owner={...identity};
+  mount(()=>identity,owner);await flush();
+  document.querySelector('.rats-mode-forward').click();await flush();
+  owner.forward_number_masked='';owner.forward_available=false;
+  await vi.advanceTimersByTimeAsync(5200);
+  expect(document.querySelector('.rats-forward').textContent).toBe('Не назначен');
+  expect(document.querySelector('.rats-manager-status').textContent).toBe('Телефон ответственного не назначен');
+  expect(document.querySelector('.rats-agent-host').hidden).toBe(true);
+  widget.callbacks.destroy();widget.callbacks.render();widget.callbacks.init();await flush();
+  expect(document.querySelector('.rats-mode-forward').checked).toBe(true);
+  expect(document.querySelectorAll('#rats-widget-root')).toHaveLength(1);
+  expect(window.localStorage.getItem('rats.phone.mode')).toBe('forward');
+});
+
+it('shows the global phone immediately and retries a missing CRM binding without reopening a card', async()=>{
+  let bound=false;
+  mount(options=>{
+    if(pathOf(options).endsWith('/me')&&!bound)throw {status:409,responseJSON:{error:'operator_mapping_missing'}};
+    return identity;
+  },identity,'dashboard');
+  expect(document.querySelector('#rats-browser-agent').hidden).toBe(false);
+  await flush();
+  expect(document.querySelector('.rats-agent-status').textContent).toContain('оператор');
+  bound=true;await vi.advanceTimersByTimeAsync(6800);
+  expect(document.querySelector('#rats-browser-agent').hidden).toBe(false);
+  expect(document.querySelector('.rats-agent-status').textContent).toContain('не настроен');
+});
+
+it('reattaches the global phone after CRM replaces the page content', async()=>{
+  mount(()=>identity,identity,'dashboard');await flush();
+  document.body.replaceChildren(document.createElement('main'));
+  await flush();
+  expect(document.querySelector('#rats-browser-agent')?.parentNode).toBe(document.body);
+  expect(document.querySelector('#rats-browser-agent').hidden).toBe(false);
+});
+
+it('keeps a forwarded call visible with hangup controls outside its card', async()=>{
+  const call={call_id:'forwarded',mode:'forward',state:'ringing_operator',context:{contact_name:'Client',phone:'+79990000101'}};
+  let stopped=false;
+  mount(options=>{
+    if(pathOf(options).endsWith('/me'))return {...identity,forward_call:call};
+    if(pathOf(options).endsWith('/hangup')){stopped=true;return {ok:true};}
+    return call;
+  },identity,'dashboard');await flush();
+  expect(document.querySelector('.rats-agent-title').textContent).toBe('Вызываем менеджера');
+  expect(document.querySelector('.rats-agent-status').textContent).toContain('личный телефон');
+  expect(document.querySelector('.rats-agent-hangup').hidden).toBe(false);
+  document.querySelector('.rats-agent-hangup').click();await flush();
+  expect(stopped).toBe(true);
 });
 
 it('keeps the receiving phone through card destruction and reconnects after browser back navigation', async () => {

@@ -93,7 +93,7 @@ export default function Operators({ addToast, refreshKey, isAdmin }) {
                       </td>
                       <td className="py-2.5 px-3">
                         <span>{op.connection_method === 'mobile' ? 'Личный телефон' : 'SIP-устройство'}</span>
-                        {op.mobile_phone && op.connection_method === 'mobile' && <span className="block font-mono text-muted">{op.mobile_phone}</span>}
+                        {op.mobile_phone && <span className="block font-mono text-muted">Переадресация: {op.mobile_phone}</span>}
                         {isAdmin && <button className="text-acc2 block mt-1" onClick={() => setEditingConnection({ ...op })}>
                           Настроить подключение
                         </button>}
@@ -148,10 +148,11 @@ export default function Operators({ addToast, refreshKey, isAdmin }) {
               <option value="mobile">Личный телефон — сначала звонок менеджеру</option>
             </select>
           </label>
-          {editingConnection.connection_method === 'mobile' && <>
-            <label className="text-muted">Личный номер менеджера
+          <label className="text-muted">Номер переадресации менеджера
               <input className="block w-full bg-[#0a1628] border border-line2 rounded-xl p-2 text-white" value={editingConnection.mobile_phone || ''} placeholder="+79990000000" onChange={(e) => setEditingConnection({ ...editingConnection, mobile_phone: e.target.value })} />
-            </label>
+          </label>
+          <p className="text-muted">Этот номер используется в amoCRM при выборе «На телефон ответственного». Чтобы удалить привязку, очистите поле и сохраните подключение в режиме SIP.</p>
+          {editingConnection.connection_method === 'mobile' && <>
             <p className="text-muted">После ответа ATOS автоматически проверит разрешение и наберёт клиента. Для разговора нужны два внешних канала. В тестовой среде оба номера должны быть в списке разрешённых направлений.</p>
           </>}
           <button className="bg-acc text-white rounded-xl py-2" onClick={saveConnection}>Сохранить подключение</button>

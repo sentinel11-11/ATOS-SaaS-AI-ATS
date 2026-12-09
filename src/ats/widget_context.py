@@ -89,6 +89,9 @@ def manager_context(db, config, tenant_id, responsible_id, crm, session_id=None)
         name = str(user.get("name") or name)[:120]
     except (Rejected, Retryable):
         pass
+    if operator:
+        # A settings save can complete while the CRM user lookup is in flight.
+        db.refresh(operator, ["mobile_phone", "connection_method", "status"])
     device = device_for(db, tenant_id, operator.id) if operator else None
     phone = operator.mobile_phone if operator else ""
     status = operator.status if operator else "unconfigured"

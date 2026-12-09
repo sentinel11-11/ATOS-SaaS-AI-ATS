@@ -54,6 +54,7 @@
 .rats-agent-audio-blocked .rats-agent-summary,.rats-agent-audio-warning{color:#ff9e91}
 .rats-agent-audio-warning{margin:10px 0;font-size:12px;line-height:1.5}
 .rats-agent-details{padding:12px 14px 14px;border-top:1px solid #30404e}
+.rats-agent-version{margin-top:8px;font-size:10px;color:#7f909d}
 .rats-agent-open{display:block;margin:10px 0;color:#ffb095;text-decoration:underline;font-size:12px}
 .rats-agent-call-actions{display:flex;gap:8px}
 .rats-agent-call-actions button{flex:1;min-width:0}

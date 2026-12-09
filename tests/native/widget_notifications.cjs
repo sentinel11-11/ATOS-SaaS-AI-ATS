@@ -82,6 +82,14 @@ const root = path.resolve(__dirname, '../..');
     await page.waitForFunction(()=>document.querySelector('.rats-agent-status')?.textContent.includes('зарегистрирован'));
     assert.equal(await page.locator('#rats-widget-root').count(),0);
     assert.equal(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded'),'false');
+    await page.evaluate(()=>{
+      const body=document.createElement('body');
+      body.innerHTML='<main><h1>Задачи</h1><p>CRM заменила содержимое страницы.</p></main>';
+      document.body.replaceWith(body);
+    });
+    await page.locator('.rats-agent-toggle:visible').waitFor({timeout:500});
+    assert.equal(await page.evaluate(()=>fixture.uaCount),1);
+    assert.equal(await page.evaluate(()=>fixture.uaStops),0);
     await page.evaluate(()=>fixture.invite());
     await page.locator('.rats-agent-answer:visible').waitFor();
     assert.equal(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded'),'true');
@@ -141,6 +149,13 @@ const root = path.resolve(__dirname, '../..');
       const audio=document.querySelector('audio');
       return audio&&!audio.paused&&audio.currentTime>0&&!document.querySelector('.rats-agent-audio-warning').offsetHeight;
     });
+    await page.evaluate(()=>{
+      widget.callbacks.destroy();
+      const body=document.createElement('body');body.innerHTML='<main><h1>Список контактов</h1></main>';
+      document.body.replaceWith(body);
+    });
+    await page.locator('.rats-agent-hangup:visible').waitFor({timeout:500});
+    await page.waitForFunction(()=>{const audio=document.querySelector('audio');return audio&&!audio.paused&&audio.currentTime>0;},null,{timeout:2000});
     await page.locator('.rats-agent-hangup').click();
     await page.waitForFunction(()=>document.querySelector('.rats-agent-hangup').hidden);
     await page.evaluate(()=>{fixture.voice.source.stop();fixture.voice.audio.close();});

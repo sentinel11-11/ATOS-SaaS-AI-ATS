@@ -15,8 +15,19 @@ from sqlalchemy import select
 
 from ats.amd import OPTIONS as AMD_OPTIONS
 from ats.config import Settings, settings
-from ats.domain import Problem
-from ats.models import ConnectionProfile
+from ats.domain import ACTIVE, Problem
+from ats.models import (
+    Attempt,
+    Audit,
+    CallbackAffinity,
+    ConnectionProfile,
+    InboundCallback,
+    Operator,
+    OperatorDevice,
+    QueueEntry,
+    Tenant,
+    now,
+)
 
 MASK = "********"
 SECRETS = {
@@ -271,9 +282,44 @@ def public_provider_config(db, tenant_id):
     return result
 
 
+def reset_reassigned_operators(db, tenant_id, previous, current):
+    extensions = {str(ext) for ext, user in previous.items() if str(current.get(str(ext), "")) != str(user)}
+    if not extensions:
+        return
+    db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+    operators = list(db.scalars(select(Operator).where(
+        Operator.tenant_id == tenant_id, Operator.extension.in_(extensions),
+    ).with_for_update()))
+    ids = [row.id for row in operators]
+    active = db.scalar(select(QueueEntry.id).join(Attempt, Attempt.id == QueueEntry.attempt_id).where(
+        QueueEntry.tenant_id == tenant_id, QueueEntry.operator_id.in_(ids), Attempt.status.in_(ACTIVE),
+    ).limit(1))
+    inbound = db.scalar(select(InboundCallback.inbound_id).where(
+        InboundCallback.tenant_id == tenant_id, InboundCallback.operator_id.in_(ids),
+        InboundCallback.released_at.is_(None), InboundCallback.expires_at > now(),
+    ).limit(1))
+    if active or inbound:
+        raise Problem(409, "operator_mapping_has_active_call",
+                      "Завершите звонки переназначаемого оператора перед сменой сотрудника amoCRM.")
+    for operator in operators:
+        operator.mobile_phone, operator.connection_method = "", "sip"
+        db.add(Audit(tenant_id=tenant_id, actor_id=None, entity_id=operator.id,
+                     action="operator.crm_binding_changed"))
+    for device in db.scalars(select(OperatorDevice).where(
+        OperatorDevice.tenant_id == tenant_id, OperatorDevice.operator_id.in_(ids),
+    )):
+        device.agent_session_id, device.agent_expires_at, device.agent_registered = None, None, False
+    for affinity in db.scalars(select(CallbackAffinity).where(
+        CallbackAffinity.tenant_id == tenant_id, CallbackAffinity.last_operator_id.in_(ids),
+    )):
+        affinity.expires_at = now()
+
+
 def save_provider_config(db, tenant_id, incoming):
     if not isinstance(incoming, dict) or set(incoming) - set(FIELDS):
         raise Problem(422, "invalid_provider_sections")
+    if isinstance(incoming.get("amocrm"), dict) and "operator_user_map" in incoming["amocrm"]:
+        db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
     existing = {row.provider: row for row in _profiles(db, tenant_id)}
     public = public_provider_config(db, tenant_id)
     for provider, values in incoming.items():
@@ -295,6 +341,8 @@ def save_provider_config(db, tenant_id, incoming):
                     secrets = decrypt_profile(row) if row else {}
                 secrets[field] = value
             else:
+                if provider == "amocrm" and field == "operator_user_map":
+                    reset_reassigned_operators(db, tenant_id, public[provider].get(field, {}), value)
                 saved_public[field] = value
         # Remote AMI is permitted only with TLS. This is checked after merging partial edits.
         merged = {**public[provider], **saved_public}
