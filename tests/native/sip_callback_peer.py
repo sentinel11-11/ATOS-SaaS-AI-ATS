@@ -86,6 +86,11 @@ class Peer:
                 offset = 12 + (packet[0] & 15) * 4
                 if len(packet) > offset and (packet[1] & 127) == 8:
                     audio = packet[offset:]
+                    if (self.mode == "ringback" and role == "operator"
+                        and self.state.get("customer_ringing") and not self.state.get("customer_answered")
+                        and len(set(audio)) > 3 and not self.state.get("ringback_received")):
+                        self.state["ringback_received"] = True
+                        self.save()
                     if self.mode == "browser":
                         self.state["rtp_packets"] += 1
                         self.save()
@@ -139,6 +144,16 @@ class Peer:
                         "address": address,
                     }
                 dialog = self.dialogs[ident]
+                if self.mode == "ringback" and role == "customer" and not dialog.get("answered"):
+                    # The carrier sends neither 180 nor early media. Asterisk
+                    # must still supply audible ringback before the final 200.
+                    self.reply(data, address, "100 Trying", tag="fixture-" + role)
+                    self.state["customer_ringing"] = True
+                    self.save()
+                    time.sleep(2)
+                    self.state["customer_answered"] = True
+                    dialog["answered"] = True
+                    self.save()
                 sdp = (
                     "v=0\r\no=fixture 1 1 IN IP4 127.0.0.1\r\ns=callback-fixture\r\n"
                     f"c=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {dialog['port']} RTP/AVP 8 {dialog['dtmf']}\r\n"

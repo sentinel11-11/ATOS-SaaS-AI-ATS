@@ -50,6 +50,9 @@
 .rats-agent-ringing{border-color:#ff9463}
 .rats-agent-ringing .rats-agent-title{color:#ffb095}
 .rats-agent-ringing .rats-agent-dot{background:#ff9463;animation:rats-incoming-pulse 1.2s ease-in-out infinite}
+.rats-agent-audio-blocked{border-color:#ff9e91}
+.rats-agent-audio-blocked .rats-agent-summary,.rats-agent-audio-warning{color:#ff9e91}
+.rats-agent-audio-warning{margin:10px 0;font-size:12px;line-height:1.5}
 .rats-agent-details{padding:12px 14px 14px;border-top:1px solid #30404e}
 .rats-agent-open{display:block;margin:10px 0;color:#ffb095;text-decoration:underline;font-size:12px}
 .rats-agent-call-actions{display:flex;gap:8px}

@@ -66,7 +66,9 @@ const root = path.resolve(__dirname, '../..');
       };
       fixture.invite=()=>{
         fixture.sequence++;fixture.state='ringing_operator';fixture.events={};
-        const session={on:(name,fn)=>{(fixture.events[name]??=[]).push(fn);},
+        fixture.pcEvents={};
+        const session={connection:{connectionState:'new',addEventListener:(name,fn)=>{fixture.pcEvents[name]=fn;}},
+          on:(name,fn)=>{(fixture.events[name]??=[]).push(fn);},
           answer(){fixture.state='connected';fixture.events.confirmed?.forEach(fn=>fn());},
           terminate(){fixture.state='ended';fixture.events.ended?.forEach(fn=>fn());}};
         fixture.session=session;
@@ -117,8 +119,31 @@ const root = path.resolve(__dirname, '../..');
     assert.equal(await page.evaluate(()=>fixture.soundStarts),stopped);
     assert.equal(await page.locator('.rats-agent-answer').isVisible(),false);
     assert.equal(await page.evaluate(()=>fixture.uaCount),1);
+    // A denied audio.play() must be actionable even when the phone was collapsed.
+    await page.locator('.rats-agent-toggle').click();
+    await page.evaluate(()=>{
+      const audio=new AudioContext(),source=audio.createOscillator(),output=audio.createMediaStreamDestination();
+      source.connect(output);source.start();fixture.voice={audio,source};
+      const play=HTMLMediaElement.prototype.play;
+      let blocked=true;
+      HTMLMediaElement.prototype.play=function(){
+        if(blocked){blocked=false;return Promise.reject(new DOMException('Playback denied','NotAllowedError'));}
+        return play.call(this);
+      };
+      fixture.pcEvents.track({streams:[output.stream]});
+    });
+    await page.locator('.rats-agent-audio:visible').waitFor();
+    assert.equal(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded'),'true');
+    await page.waitForTimeout(1900);
+    assert.equal(await page.locator('.rats-agent-audio-warning').isVisible(),true);
+    await page.locator('.rats-agent-audio').click();
+    await page.waitForFunction(()=>{
+      const audio=document.querySelector('audio');
+      return audio&&!audio.paused&&audio.currentTime>0&&!document.querySelector('.rats-agent-audio-warning').offsetHeight;
+    });
     await page.locator('.rats-agent-hangup').click();
     await page.waitForFunction(()=>document.querySelector('.rats-agent-hangup').hidden);
+    await page.evaluate(()=>{fixture.voice.source.stop();fixture.voice.audio.close();});
     await page.locator('.rats-agent-toggle').click();
     await page.evaluate(()=>fixture.invite());
     await page.locator('.rats-agent-answer:visible').waitFor();
@@ -126,7 +151,7 @@ const root = path.resolve(__dirname, '../..');
     await page.locator('.rats-agent-hangup').click();
     await page.waitForFunction(()=>document.querySelector('.rats-agent-hangup').hidden);
     assert.deepEqual(errors,[]);
-    console.log('PASS: pipeline startup, collapse/expand, incoming auto-open, real Web Audio, SPA navigation, safe card link, answer/decline and repeated calls');
+    console.log('PASS: pipeline startup, collapse/expand, incoming auto-open, real Web Audio, blocked playback recovery, SPA navigation, safe card link, answer/decline and repeated calls');
     console.log('Screenshot:',screenshot);
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -33,6 +33,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
     )
     (folder / "modules.conf").write_text("[modules]\nautoload=yes\n" + ("noload=app_amd.so\n" if mode == "amd_missing" else ""))
     (folder / "amd.conf").write_text("[general]\n")
+    (folder / "indications.conf").write_text("[general]\ncountry=ru\n[ru]\ndescription=Russia\nring=425/1000,0/4000\n")
     (folder / "logger.conf").write_text("[logfiles]\nconsole=notice,warning,error,verbose(5)\n")
     (folder / "manager.conf").write_text(
         "[general]\nenabled=yes\nbindaddr=0.0.0.0\nport=5038\n"
@@ -123,7 +124,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
-@pytest.mark.parametrize("native_asterisk", ["bridge", "vps_sound_layout", "no_dtmf", "missing_prompt"], indirect=True)
+@pytest.mark.parametrize("native_asterisk", ["bridge", "vps_sound_layout", "no_dtmf", "missing_prompt", "ringback"], indirect=True)
 def test_real_asterisk_callback_without_keypress_and_bidirectional_rtp(factory, callback, native_asterisk):
     initial = json.loads(subprocess.check_output(["docker", "exec", native_asterisk, "cat", "/tmp/peer-state.json"], text=True))
     if initial["mode"] == "missing_prompt":
@@ -151,6 +152,8 @@ def test_real_asterisk_callback_without_keypress_and_bidirectional_rtp(factory, 
     assert [row["role"] for row in state["invites"]] == ["operator", "customer"]
     assert all(row["from_phone"] == "9990000101" for row in state["invites"])
     assert state["media_received"] == {"operator": True, "customer": True}
+    if state["mode"] == "ringback":
+        assert state.get("ringback_received"), state
 
 
 @pytest.mark.parametrize("native_asterisk,reason,roles", [

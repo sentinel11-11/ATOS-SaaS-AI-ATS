@@ -331,12 +331,61 @@ function receivingPhone({area='dashboard', rejectInvite=false, blockedSound=fals
     return {ok:true};
   },identity,area);
   const events={};
-  const session={on:(name,fn)=>{(events[name]??=[]).push(fn);},answer:vi.fn(),
+  const pcEvents={};
+  const session={connection:{connectionState:'new',addEventListener:(name,fn)=>{pcEvents[name]=fn;}},
+    on:(name,fn)=>{(events[name]??=[]).push(fn);},answer:vi.fn(),
     terminate:vi.fn(()=>{events.ended?.forEach(fn=>fn());})};
   return {signed,session,mic,contexts,oscillators,
     invite:()=>ua.events.newRTCSession({originator:'remote',session,request:{getHeader:()=> 'a'.repeat(48)}}),
+    remoteTrack:()=>pcEvents.track({streams:[{getTracks:()=>[]}]}),
     emit:name=>events[name]?.forEach(fn=>fn()),setState:value=>{state=value;},ua:()=>ua};
 }
+
+it('reveals blocked conversation audio and keeps recovery visible through polling and collapse', async()=>{
+  const play=vi.spyOn(HTMLMediaElement.prototype,'play').mockRejectedValue(new DOMException('Blocked','NotAllowedError'));
+  const phone=receivingPhone();await flush();phone.invite();await flush();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  document.querySelector('.rats-agent-toggle').click();
+  expect(document.querySelector('.rats-agent-details').hidden).toBe(true);
+  phone.remoteTrack();await flush();
+  expect(document.querySelector('.rats-agent-details').hidden).toBe(false);
+  expect(document.querySelector('.rats-agent-audio').hidden).toBe(false);
+  expect(document.querySelector('.rats-agent-audio-warning').hidden).toBe(false);
+  phone.setState('connected');await vi.advanceTimersByTimeAsync(1800);
+  expect(document.querySelector('.rats-agent-audio-warning').hidden).toBe(false);
+  document.querySelector('.rats-agent-toggle').click();
+  expect(document.querySelector('.rats-agent-summary').textContent).toContain('Звук разговора не включён');
+  document.querySelector('.rats-agent-toggle').click();
+  play.mockResolvedValue();document.querySelector('.rats-agent-audio').click();await flush();
+  expect(document.querySelector('.rats-agent-audio').hidden).toBe(true);
+  expect(document.querySelector('.rats-agent-audio-warning').hidden).toBe(true);
+  expect(document.querySelector('.rats-agent-summary').textContent).not.toContain('не включён');
+  phone.emit('ended');await flush();
+  expect(document.querySelector('audio').srcObject).toBeNull();
+});
+
+it('ignores a delayed playback failure after the conversation ends', async()=>{
+  let reject;
+  vi.spyOn(HTMLMediaElement.prototype,'play').mockImplementation(()=>new Promise((resolve,fail)=>{reject=fail;}));
+  const phone=receivingPhone();await flush();phone.invite();await flush();
+  phone.remoteTrack();await flush();phone.emit('ended');await flush();
+  reject(new DOMException('Blocked','NotAllowedError'));await flush();
+  expect(document.querySelector('.rats-agent-audio-warning').hidden).toBe(true);
+  expect(document.querySelector('.rats-agent-summary').textContent).toBe('Готов к входящим');
+});
+
+it('tests speakers without a call or microphone request and preserves muted ringing', async()=>{
+  const phone=receivingPhone();await flush();
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  document.querySelector('.rats-agent-ringtone').click();await flush();
+  expect(window.localStorage.getItem('rats.phone.sound')).toBe('off');
+  document.querySelector('.rats-agent-sound-test').click();await flush();
+  expect(phone.oscillators).toHaveLength(4);
+  expect(phone.oscillators.every(node=>node.stop.mock.calls.every(args=>args.length===1))).toBe(true);
+  expect(window.localStorage.getItem('rats.phone.sound')).toBe('off');
+  expect(phone.mic).not.toHaveBeenCalled();
+  expect(phone.signed.mock.calls.some(([o])=>pathOf(o).endsWith('/calls'))).toBe(false);
+});
 
 it('registers on the pipeline without a card and expands the global phone only for an authenticated incoming call', async()=>{
   const phone=receivingPhone();await flush();

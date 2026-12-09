@@ -19,6 +19,7 @@ SOURCE = Path(__file__).parents[1] / "deploy/asterisk/extensions-ats-beta-callba
 V1_SHA256 = "9185c0a06a6d639e0c8ba91e27025236067f61396e716e77d40f8179fb03e11a"
 V2_SHA256 = "0ee1d597fa3734943521fb7d60f6f5daef3a12df4594d5ca18e48ddc3ec8e9a1"
 V3_SHA256 = "d0ce3b6342e0937d53b0b9041bcac5103e08e252c0a92ffafa1a2ac67dea81e0"
+V4_SHA256 = "2430c84111234b830e50aab7f2f61f7be660e5ce5af7173eafea52a0896c25d7"
 BLOCK_START = "; Mobile operator-first callback. The manager must press 1 before customer authorization."
 
 
@@ -39,11 +40,11 @@ def check_asterisk_support():
             raise InstallationError(f"Asterisk {kind} {name} must be available")
 
 
-def dialplan_bytes(original, block):
+def dialplan_bytes(original, block, *, require_base=True):
     contents = original.decode()
     headers = re.findall(r"^\s*\[([^]]+)\]", contents, re.MULTILINE)
     required = set(re.findall(r"^\[([^]]+)\]", block, re.MULTILINE))
-    if not {"ats-beta", "ats-beta-answer"}.issubset(headers):
+    if require_base and not {"ats-beta", "ats-beta-answer"}.issubset(headers):
         raise InstallationError("Expected the existing ats-beta and ats-beta-answer contexts")
     if required.intersection(headers):
         if all(headers.count(name) == 1 for name in required) and block in contents:
@@ -61,6 +62,11 @@ def dialplan_bytes(original, block):
         if (v3_start >= 0 and set(headers).intersection(required) == v3_contexts
             and all(headers.count(name) == 1 for name in v3_contexts)
             and hashlib.sha256(contents[v3_start:].rstrip().encode()).hexdigest() == V3_SHA256):
+            return contents[:v3_start].encode() + block.encode() + b"\n"
+        v4_contexts = v3_contexts | {"ats-beta-amd", "ats-beta-amd-report"}
+        if (v3_start >= 0 and set(headers).intersection(required) == v4_contexts
+            and all(headers.count(name) == 1 for name in v4_contexts)
+            and hashlib.sha256(contents[v3_start:].rstrip().encode()).hexdigest() == V4_SHA256):
             return contents[:v3_start].encode() + block.encode() + b"\n"
         raise InstallationError("Existing callback contexts differ; review them before replacement")
     return original.rstrip() + b"\n\n" + block.encode() + b"\n"

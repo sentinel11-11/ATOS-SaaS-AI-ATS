@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.5.0';
+    var VERSION = '5.5.1';
     var ROOT = 'rats-widget-root';
     var alive = false;
     var wired = false;
@@ -45,6 +45,8 @@ define(['jquery'], function ($) {
     var webrtc = null;
     var loadedJsSIP = false;
     var remoteAudio = null;
+    var playbackBlocked = false;
+    var playbackRequest = 0;
     var errorMessage = '';
     var statusMessage = 'Выберите режим и нажмите «Позвонить клиенту»';
     var localStream = null;
@@ -351,6 +353,21 @@ define(['jquery'], function ($) {
       if(!remoteAudio.isConnected)document.body.appendChild(remoteAudio);
       return remoteAudio;
     }
+    function playRemoteAudio() {
+      var audio=ensureAudio(),session=sipSession,stream=audio.srcObject,request=++playbackRequest;
+      if(!session||!stream)return;
+      function result(blocked){
+        if(!alive||sipSession!==session||audio.srcObject!==stream||request!==playbackRequest)return;
+        playbackBlocked=blocked;
+        if(blocked)phoneExpanded=true;
+        drawAgent();
+      }
+      try{
+        var playing=audio.play();
+        if(playing&&playing.then)playing.then(function(){result(false);},function(){result(true);});
+        else result(false);
+      }catch(ignore){result(true);}
+    }
     function setPhoneExpanded(expanded, remember) {
       phoneExpanded=!!expanded;
       if(remember){
@@ -367,7 +384,7 @@ define(['jquery'], function ($) {
         try{node.disconnect();}catch(ignore){}
       });
     }
-    function ringPulse() {
+    function ringPulse(preview) {
       if(!ringtoneContext||ringtoneContext.state!=='running')return;
       var start=ringtoneContext.currentTime;
       [0,0.42].forEach(function(offset){
@@ -379,7 +396,7 @@ define(['jquery'], function ($) {
           gain.gain.setValueAtTime(0.035,start+offset+0.25);
           gain.gain.linearRampToValueAtTime(0,start+offset+0.3);
           oscillator.connect(gain);gain.connect(ringtoneContext.destination);
-          ringtoneNodes.push(oscillator);
+          if(!preview)ringtoneNodes.push(oscillator);
           oscillator.onended=function(){
             var index=ringtoneNodes.indexOf(oscillator);if(index>=0)ringtoneNodes.splice(index,1);
             oscillator.disconnect();gain.disconnect();
@@ -398,8 +415,8 @@ define(['jquery'], function ($) {
       stopRingtone();ringtoneCallId=receiveCall.call_id;
       ringPulse();ringtoneTimer=setInterval(ringPulse,2800);
     }
-    function unlockRingtone() {
-      if(!alive||!ringerEnabled)return;
+    function unlockRingtone(test) {
+      if(!alive||(!ringerEnabled&&!test))return;
       var Audio=window.AudioContext||window.webkitAudioContext;
       if(!Audio)return;
       try{
@@ -407,9 +424,9 @@ define(['jquery'], function ($) {
           ringtoneContext=new Audio();
           ringtoneContext.addEventListener('statechange',function(){drawAgent();});
         }
-        if(ringtoneContext.state==='running'){drawAgent();return;}
+        if(ringtoneContext.state==='running'){drawAgent();if(test)ringPulse(true);return;}
         var resumed=ringtoneContext.resume();
-        if(resumed&&resumed.then)resumed.then(function(){if(alive)drawAgent();}).catch(function(){if(alive)drawAgent();});
+        if(resumed&&resumed.then)resumed.then(function(){if(alive){drawAgent();if(test)ringPulse(true);}}).catch(function(){if(alive){agentStatus='Разрешите звук для сайта amoCRM и проверьте динамики компьютера';drawAgent();}});
       }catch(ignore){}
     }
     function unlockOnGesture(event) {
@@ -430,7 +447,7 @@ define(['jquery'], function ($) {
         .catch(function(e){mediaReadySent=false;setError(serverError(e));});
     }
     function sessionAttach(session, isIncoming) {
-      sipSession=session; sipIncoming=!!isIncoming; draw();
+      sipSession=session; sipIncoming=!!isIncoming; playbackBlocked=false; draw();
       var authoritativeConnection=null;
       function bind(pc,fromEvent) {
         if(!pc)return;
@@ -441,8 +458,7 @@ define(['jquery'], function ($) {
         pc.addEventListener('track',function(track){
           if(sipSession!==session||pc!==mediaConnection)return;
           ensureAudio().srcObject = track.streams && track.streams[0] || new MediaStream([track.track]);
-          var playing = ensureAudio().play();
-          if (playing && playing.catch) playing.catch(function(){agentStatus='Нажмите «Включить звук»';drawAgent();document.querySelector('.rats-agent-audio').hidden=false;});
+          playRemoteAudio();
         });
         pc.addEventListener('connectionstatechange',signalMediaReady);
         pc.addEventListener('iceconnectionstatechange',signalMediaReady);
@@ -452,6 +468,7 @@ define(['jquery'], function ($) {
       bind(session.connection);
       session.on('confirmed',function(){sipIncoming=false;incomingAutoAnswer=false;callingStatus(true);agentStatus='Браузер подключён. Ожидаем клиента';drawAgent();bind(session.connection);});
       function finish(){if(sipSession!==session)return;sipSession=null;sipIncoming=false;mediaConnection=null;mediaReadySent=false;
+        playbackBlocked=false;if(remoteAudio)remoteAudio.srcObject=null;
         receiveCall=null;incomingAutoAnswer=false;notifiedCallId=null;phoneExpanded=preferredExpanded;stopRingtone();agentStatus='Браузерный телефон готов';
         if(localStream){localStream.getTracks().forEach(function(t){t.stop();});localStream=null;}
         callingStatus(!!callId);drawAgent();draw();}
@@ -562,8 +579,10 @@ define(['jquery'], function ($) {
           '<div id="rats-agent-details" class="rats-agent-details"><div class="rats-agent-status" role="status" aria-live="polite"></div><div class="rats-agent-client"></div>'+
           '<a class="rats-agent-open" target="_blank" rel="noopener noreferrer" hidden>Открыть карточку</a>'+
           '<div class="rats-agent-call-actions"><button type="button" class="rats-agent-answer rats-answer" hidden>Ответить</button><button type="button" class="rats-agent-hangup rats-danger" hidden>Завершить</button></div>'+
+          '<div class="rats-agent-audio-warning" role="alert" hidden>Звук разговора не воспроизводится. Нажмите «Включить звук разговора», разрешите звук для сайта amoCRM и проверьте устройство вывода.</div>'+
           '<button type="button" class="rats-agent-audio rats-text" hidden>Включить звук разговора</button>'+
           '<button type="button" class="rats-agent-ringtone rats-text">Включить звуковой звонок</button>'+
+          '<button type="button" class="rats-agent-sound-test rats-text">Проверить динамики</button>'+
           '<button type="button" class="rats-agent-availability rats-text">Перерыв</button></div>';
       }
       if(panel.parentNode!==document.body)document.body.appendChild(panel);
@@ -572,6 +591,7 @@ define(['jquery'], function ($) {
       var ctx=receiveCall&&receiveCall.context||{};
       var summary=receiveCall?(ctx.phone||ctx.contact_name||'Текущий вызов'):
         principal&&principal.status==='break'?'Перерыв':sipRegistered?'Готов к входящим':agentStatus;
+      if(playbackBlocked)summary='Звук разговора не включён';
       var title=ringing?'Входящий звонок':receiveCall&&({connected:'Разговор',ringing_customer:'Вызываем клиента',ending:'Завершаем вызов',reconciliation_required:'Сверяем вызов'})[receiveCall.state]||'Телефон RATS';
       safeText(panel.querySelector('.rats-agent-title'),title);
       safeText(panel.querySelector('.rats-agent-summary'),summary);
@@ -580,6 +600,9 @@ define(['jquery'], function ($) {
       panel.querySelector('.rats-agent-client').hidden=!receiveCall;
       panel.querySelector('.rats-agent-answer').hidden=!sipIncoming;
       panel.querySelector('.rats-agent-hangup').hidden=!receiveCall;
+      panel.querySelector('.rats-agent-audio').hidden=!playbackBlocked;
+      panel.querySelector('.rats-agent-audio-warning').hidden=!playbackBlocked;
+      panel.querySelector('.rats-agent-sound-test').disabled=!!receiveCall||!(window.AudioContext||window.webkitAudioContext);
       safeText(panel.querySelector('.rats-agent-hangup'),ringing?'Отклонить':'Завершить');
       var link=panel.querySelector('.rats-agent-open'),card=callCard();
       link.hidden=!card;
@@ -594,6 +617,7 @@ define(['jquery'], function ($) {
       safeText(panel.querySelector('.rats-agent-chevron'),phoneExpanded?'−':'+');
       panel.classList.toggle('rats-agent-ringing',ringing);
       panel.classList.toggle('rats-agent-connected',sipRegistered);
+      panel.classList.toggle('rats-agent-audio-blocked',playbackBlocked);
       panel.hidden=!alive||!agentStatus;
       var sound=panel.querySelector('.rats-agent-ringtone');
       sound.disabled=!(window.AudioContext||window.webkitAudioContext);
@@ -717,7 +741,8 @@ define(['jquery'], function ($) {
           api('/calls/'+encodeURIComponent(receiveCall.call_id)+'/hangup','POST',{}).catch(function(e){agentStatus=serverError(e);drawAgent();});
           if(sipSession)try{sipSession.terminate();}catch(ignore){}
         }
-        if(action.classList.contains('rats-agent-audio'))ensureAudio().play().then(function(){action.hidden=true;}).catch(function(){agentStatus='Не удалось включить звук. Проверьте разрешение браузера и устройство вывода';drawAgent();});
+        if(action.classList.contains('rats-agent-audio'))playRemoteAudio();
+        if(action.classList.contains('rats-agent-sound-test')&&!receiveCall)unlockRingtone(true);
         if(action.classList.contains('rats-agent-availability')){
           api('/agent/availability','POST',{status:principal.status==='break'?'free':'break'}).then(function(res){
             principal.status=res.status;drawAgent();syncManager(context());
@@ -732,7 +757,7 @@ define(['jquery'], function ($) {
       if(t.classList.contains('rats-retry')&&requestBody){e.preventDefault();startCall({crm_contact_id:requestBody.crm_contact_id,phone:requestBody.phone},null,true);}
       if(t.classList.contains('rats-hangup')){e.preventDefault();hangup();}
       if(t.classList.contains('rats-answer')){e.preventDefault();answer();}
-      if(t.classList.contains('rats-audio')){e.preventDefault();ensureAudio().play().then(function(){t.hidden=true;}).catch(function(){setError('Не удалось включить звук');});}
+      if(t.classList.contains('rats-audio')){e.preventDefault();playRemoteAudio();}
       if(t.classList.contains('rats-refresh')){e.preventDefault();delete cardCache[context().key];syncCard(true);}
     }
     function changeMode(e){
