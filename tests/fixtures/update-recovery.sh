@@ -52,7 +52,7 @@ cat >/opt/ats-beta-tools/installer/bin/uv <<'SCRIPT'
 #!/bin/sh
 set -eu
 case " $* " in *' --reinstall-package atos-ats '*) ;; *) exit 10 ;; esac
-rm -r /opt/ats-beta/.venv/lib/python3.12/site-packages/cryptography/__pycache__
+rm -rf /opt/ats-beta/.venv/lib/python3.12/site-packages/cryptography/__pycache__
 printf 'uv repaired\n' >>/tmp/update-events
 cat >/opt/ats-beta/.venv/bin/python <<'PYTHON'
 #!/bin/sh
@@ -62,6 +62,7 @@ elif test "$1" = scripts/prepare-retention-storage.py; then
   printf 'storage permissions prepared\n' >>/tmp/update-events
 elif test "$1" = scripts/install-widget-webrtc.py && test "$2" = --install-auto-sync; then
   printf 'automatic browser provisioning checked\n' >>/tmp/update-events
+  if test -f /tmp/webrtc-failure; then exit 17; fi
 else
   exit 11
 fi
@@ -95,6 +96,16 @@ grep -Fxq 'automatic browser provisioning checked' /tmp/update-events
 grep -Fxq 'unit verified' /tmp/update-events
 grep -Fxq 'health probe' /tmp/update-events
 test -s /var/lib/ats-beta/backups/*/ats_beta.dump
+
+# A browser provisioning failure after a successful migration/health probe
+# must not invoke the update failure trap or leave the primary units stopped.
+touch /tmp/webrtc-failure
+: >/tmp/update-events
+if bash /input/update-beta.sh; then exit 1; fi
+test "$(tail -n 2 /tmp/update-events | head -n 1)" = 'health probe'
+test "$(tail -n 1 /tmp/update-events)" = 'automatic browser provisioning checked'
+grep -Fxq 'systemctl start ats-beta-api ats-beta-worker@scheduler ats-beta-worker@telephony ats-beta-worker@inbox ats-beta-worker@crm' /tmp/update-events
+rm /tmp/webrtc-failure
 
 # An active call must stop the retry before installation and restore the scheduler.
 psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 -c "INSERT INTO call_attempts VALUES ('answered')"

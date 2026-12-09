@@ -22,6 +22,31 @@ from test_webrtc_setup import script
 
 profile, auto_config = profile_fixture, auto_config_fixture
 
+EXPORT_DRIVER = r'''
+import ctypes, json, os, pwd, runpy, stat
+from pathlib import Path
+assert ctypes.CDLL(None).prctl(39, 0, 0, 0, 0) == 1, 'no_new_privs must be enabled'
+account = pwd.getpwnam('ats-beta')
+values = json.loads(Path('/input/export.json').read_text())
+folder = Path('/tmp/export')
+folder.mkdir(mode=0o700)
+os.chown(folder, account.pw_uid, account.pw_gid)
+config = Path('/tmp/service.env')
+config.write_text('\n'.join(f'{key}={value}' for key, value in values.items()) + '\n')
+os.chown(config, 0, account.pw_gid)
+config.chmod(0o640)
+installer = runpy.run_path('/opt/ats-beta/scripts/install-widget-webrtc.py')
+snapshots = []
+for number in range(2):
+    private = folder / f'devices-{number}.json'
+    installer['export_devices'](config, private, quiet=True)
+    assert private.stat().st_uid == account.pw_uid
+    assert stat.S_IMODE(private.stat().st_mode) == 0o600
+    snapshots.append(json.loads(private.read_text()))
+assert len(snapshots[0]) == 8 and snapshots[0] == snapshots[1]
+print('Real service UID/GID export passed with read-only root and no_new_privs')
+'''
+
 REGISTER = r'''
 import hashlib, json, re, socket
 from uuid import uuid4
@@ -62,6 +87,51 @@ answer = exchange(2, auth)
 assert answer.startswith('SIP/2.0 200'), answer.splitlines()[0]
 print('SIP digest registration succeeded')
 '''
+
+
+def test_real_service_uid_exports_private_devices_under_no_new_privileges_and_readonly_root(
+    logged, auto_config, tenants, tmp_path,
+):
+    import site
+
+    from sqlalchemy.engine import make_url
+
+    project = Path(__file__).parents[2]
+    response = logged.post("/api/v2/users/save", json=operator_command())
+    assert response.status_code == 200, response.text
+    build = tmp_path / "image"
+    build.mkdir()
+    (build / "Dockerfile").write_text(
+        "FROM ats-regression-asterisk-ubuntu:24.04\n"
+        # Match the owner of the private read-only source/dependency mounts;
+        # the container parent still runs as root and must genuinely drop UID.
+        f"RUN groupadd -o -g {os.getegid()} ats-beta && useradd -o -u {os.geteuid()} -g ats-beta -M ats-beta\n"
+        "RUN mkdir -p /opt/ats-beta/.venv/bin && ln -s /usr/bin/python3 /opt/ats-beta/.venv/bin/python\n")
+    image = "ats-webrtc-export-regression:24.04"
+    subprocess.run(["docker", "build", "--network", "none", "-q", "-t", image, str(build)],
+                   check=True, capture_output=True, timeout=60)
+    url = make_url(os.environ["ATS_TEST_DATABASE_URL"])
+    socket = url.query["host"]
+    values = {"ATS_DATABASE_URL": url.set(query={"host": "/var/run/postgresql"}).render_as_string(hide_password=False),
+              "ATS_TELEPHONY_TENANT_ID": str(tenants[0]), "ATS_AMO_TENANT_ID": str(tenants[0]),
+              "ATS_CONNECTION_ENCRYPTION_KEY": os.environ["ATS_CONNECTION_ENCRYPTION_KEY"]}
+    source = tmp_path / "export.json"
+    source.write_text(json.dumps(values))
+    source.chmod(0o600)
+    dependencies = site.getsitepackages()[0]
+    result = subprocess.run([
+        "docker", "run", "--rm", "--network", "none", "--read-only",
+        "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,mode=1777",
+        "--mount", f"type=bind,src={source},dst=/input/export.json,readonly",
+        "--mount", f"type=bind,src={project / 'scripts'},dst=/opt/ats-beta/scripts,readonly",
+        "--mount", f"type=bind,src={project / 'src'},dst=/opt/ats-beta/src,readonly",
+        "--mount", f"type=bind,src={dependencies},dst=/deps,readonly",
+        "--mount", f"type=bind,src={socket},dst=/var/run/postgresql,readonly",
+        "--env", "PYTHONPATH=/deps:/opt/ats-beta/src", "--env", "PYTHONDONTWRITEBYTECODE=1",
+        "--entrypoint", "python3", image, "-c", EXPORT_DRIVER,
+    ], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Real service UID/GID export passed" in result.stdout
 
 
 def test_new_operator_registers_without_restarting_calls_or_changing_existing_devices(
@@ -114,8 +184,8 @@ def test_new_operator_registers_without_restarting_calls_or_changing_existing_de
         return [row for row in cli("core show channels concise").splitlines() if "!" in row]
 
     def service_run(command, **kwargs):
-        if command[:4] == ["runuser", "-u", "ats-beta", "--"]:
-            return run(command[4:], **kwargs)
+        if "user" in kwargs:
+            kwargs = {key: value for key, value in kwargs.items() if key not in {"user", "group", "extra_groups"}}
         if command[:2] == ["asterisk", "-rx"]:
             command = ["docker", "exec", name, "asterisk", "-C", "/input/asterisk.conf", "-rx", command[2]]
         return run(command, **kwargs)

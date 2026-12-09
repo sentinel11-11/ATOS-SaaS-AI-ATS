@@ -28,6 +28,9 @@ if [[ "$active_attempts" != 0 ]]; then
   exit 1
 fi
 systemctl stop "${units[@]}"
+if systemctl is-active --quiet ats-beta-webrtc-sync.timer; then
+  systemctl stop ats-beta-webrtc-sync.timer ats-beta-webrtc-sync.service
+fi
 backup_dir="/var/lib/ats-beta/backups/$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -o ats-beta -g ats-beta -m 0700 /var/lib/ats-beta/backups "$backup_dir"
 trap 'systemctl stop "${units[@]}" || true; printf "Beta update failed; beta units are stopped. Backup directory: %s\nLegacy ATS and Asterisk were not restarted.\n" "$backup_dir" >&2' ERR
@@ -50,10 +53,14 @@ if ! grep -q '^ATS_RECORDINGS_DIR=' /etc/ats-beta/ats.env; then
   printf '\nATS_RECORDINGS_DIR=/var/lib/ats-beta/recordings\n' >> /etc/ats-beta/ats.env
 fi
 .venv/bin/python scripts/prepare-retention-storage.py
-.venv/bin/python scripts/install-widget-webrtc.py --install-auto-sync
 install -o root -g root -m 0644 deploy/ubuntu/ats-beta-worker@.service /etc/systemd/system/ats-beta-worker@.service
 systemd-analyze verify /etc/systemd/system/ats-beta-worker@.service
 systemctl daemon-reload
 systemctl start "${units[@]}"
 curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:9130/health/ready
+trap - ERR
+if ! .venv/bin/python scripts/install-widget-webrtc.py --install-auto-sync; then
+  printf '\nBeta application updated; API and workers are running. Automatic browser provisioning is not ready.\nInspect journalctl -u ats-beta-webrtc-sync.service, then retry:\n/opt/ats-beta/.venv/bin/python /opt/ats-beta/scripts/install-widget-webrtc.py --install-auto-sync\nDatabase backup: %s/ats_beta.dump\n' "$backup_dir" >&2
+  exit 1
+fi
 printf '\nBeta updated. Database backup: %s/ats_beta.dump\n' "$backup_dir"

@@ -4,6 +4,7 @@ import os
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_mobile_callback import callback as callback_fixture
@@ -82,14 +83,18 @@ def test_webrtc_export_runs_real_helper_outside_an_inaccessible_callers_director
     (blocked / ".env").write_text("ATS_DATABASE_URL=invalid-caller-config\n")
     run = subprocess.run
     invocations = []
+    account = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid())
+    monkeypatch.setattr(installer.pwd, "getpwnam", lambda name: account)
 
     def service_user_run(command, **kwargs):
         # The test process already runs without root privileges. Keep the real
-        # helper, config loading, PostgreSQL writes and private output; replace
-        # only runuser, which needs the VPS's OS account and root permissions.
-        assert command[:5] == ["runuser", "-u", "ats-beta", "--", str(project / ".venv/bin/python")]
+        # helper, config loading, PostgreSQL writes and private output. Only
+        # the service UID/GID/group-list change needs root; it has its own Linux
+        # container regression with real OS accounts and no_new_privs.
+        assert command[0] == str(project / ".venv/bin/python")
         invocations.append(kwargs)
-        return run(command[4:], **kwargs, capture_output=True, text=True)
+        actual = {key: value for key, value in kwargs.items() if key not in {"user", "group", "extra_groups"}}
+        return run(command, **actual, capture_output=True, text=True)
 
     monkeypatch.setattr(installer.subprocess, "run", service_user_run)
     monkeypatch.chdir(blocked)
@@ -101,7 +106,8 @@ def test_webrtc_export_runs_real_helper_outside_an_inaccessible_callers_director
         installer.export_devices(env_file, private)
     finally:
         blocked.chmod(0o700)
-    assert invocations == [{"cwd": project, "check": True}]
+    assert invocations == [{"cwd": project, "check": True, "user": os.geteuid(),
+                            "group": os.getegid(), "extra_groups": []}]
     devices = json.loads(private.read_text())
     assert len(devices) == 8
     assert stat.S_IMODE(private.stat().st_mode) == 0o600

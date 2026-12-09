@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -33,26 +34,45 @@ def main():
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error("Run this helper as ats-beta, through install-widget-webrtc.py")
+    try:
+        export(args)
+    except Exception as exc:
+        # Exception messages/tracebacks can contain a DSN or encrypted profile.
+        # The parent installer may relay only this fixed diagnostic grammar.
+        stage = getattr(args, "stage", "configuration")
+        detail = type(exc).__name__
+        if isinstance(exc, OSError) and exc.errno is not None:
+            detail += f", errno={exc.errno}"
+        print(f"WebRTC device export failed: {stage} ({detail}).", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def export(args):
+    args.stage = "configuration"
     load_dotenv(args.env_file, override=True, interpolate=False)
     from ats.config import settings
     from ats.db import SCHEMA_REVISION, session_factory
 
     config = settings()
     if not config.amo_tenant_id or config.amo_tenant_id != config.telephony_tenant_id:
-        parser.error("Bind amoCRM and telephony to the same tenant before provisioning")
+        raise ValueError("tenant_binding")
+    args.stage = "database"
     with session_factory()() as db:
         if db.scalar(text("SELECT version_num FROM alembic_version")) != SCHEMA_REVISION:
-            parser.error(f"Update the beta database to schema {SCHEMA_REVISION} first")
+            raise ValueError("schema_revision")
+        args.stage = "devices"
         devices = provision(db, config.amo_tenant_id)
         if not devices and not args.allow_empty:
-            parser.error("No active operator users in the configured tenant")
+            raise ValueError("no_active_operators")
         # The directory is private and controlled by the parent installer. Never print secrets.
+        args.stage = "private_output"
         descriptor = os.open(args.private_output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(descriptor, "w") as output:
                 json.dump(devices, output)
                 output.flush()
                 os.fsync(output.fileno())
+            args.stage = "commit"
             db.commit()
         except Exception:
             args.private_output.unlink(missing_ok=True)

@@ -204,3 +204,20 @@ def test_reload_acknowledgement_without_loaded_device_objects_is_not_accepted(sy
     assert not (s.state / "applied.sha256").exists()
     monkeypatch.setattr(s.installer.subprocess, "run", real_cli)
     assert s.installer.sync_devices(s.config, s.pbx, s.state)
+
+
+@pytest.mark.parametrize("stderr,safe", [
+    (b"WebRTC device export failed: private_output (PermissionError, errno=13).\n", "private_output"),
+    (b"Traceback containing secret-SIP-password and a private database DSN\n", "status 1"),
+])
+def test_export_failure_diagnostic_never_relays_arbitrary_child_output(synchronizer, monkeypatch, stderr, safe):
+    s = synchronizer
+    installer = script("install-widget-webrtc.py")
+
+    def failed(command, **kwargs):
+        raise subprocess.CalledProcessError(1, command, stderr=stderr)
+
+    monkeypatch.setattr(s.installer.subprocess, "run", failed)
+    with pytest.raises(installer.PreparationError, match=safe) as error:
+        installer.export_devices(s.config, s.state / "output.json", quiet=True)
+    assert "secret-SIP-password" not in str(error.value) and "database DSN" not in str(error.value)

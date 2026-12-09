@@ -108,19 +108,27 @@ def environment(original, domain):
 
 def export_devices(env_file, private_output, *, quiet=False):
     project = Path(__file__).resolve().parents[1]
-    # runuser inherits root's working directory. Settings checks .env even when
-    # the explicit service env file has already been loaded; /root is not
-    # searchable by ats-beta. Change cwd before dropping privileges, and keep
-    # caller-relative paths absolute so their meaning does not change.
+    account = pwd.getpwnam("ats-beta")
+    # Drop privileges in the child directly. Opening a PAM session through
+    # runuser is unnecessary and can fail in the hardened synchronization unit.
+    # Keep the explicit project cwd: /root is not searchable by ats-beta.
     command = [
-        "runuser", "-u", "ats-beta", "--", str(project / ".venv/bin/python"),
+        str(project / ".venv/bin/python"),
         str(project / "scripts/provision-webrtc-devices.py"),
         "--env-file", str(env_file.resolve()), "--private-output", str(private_output.resolve()),
     ]
     options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE} if quiet else {}
     if quiet:
         command.append("--allow-empty")
-    subprocess.run(command, cwd=project, check=True, **options)
+    try:
+        subprocess.run(command, cwd=project, check=True, user=account.pw_uid,
+                       group=account.pw_gid, extra_groups=[], **options)
+    except subprocess.CalledProcessError as exc:
+        diagnostic = (exc.stderr or b"").decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        safe = re.search(r"^WebRTC device export failed: [a-z_]+ \([A-Za-z]+(?:, errno=[0-9]+)?\)\.$", diagnostic, re.MULTILINE)
+        if safe:
+            raise PreparationError(safe.group(0)) from exc
+        raise PreparationError(f"Browser device exporter exited with status {exc.returncode}; no credentials printed") from exc
 
 
 def sync_settings(env_file, asterisk_dir):
@@ -194,6 +202,7 @@ def install_auto_sync(env_file, asterisk_dir):
                       (project / "deploy/ubuntu" / name).read_text(), 0, 0, 0o644)
     subprocess.run(["systemd-analyze", "verify", *[f"/etc/systemd/system/{name}" for name in units]], check=True)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "reset-failed", units[0]], check=True)
     subprocess.run(["systemctl", "enable", "--now", units[1]], check=True)
     subprocess.run(["systemctl", "start", units[0]], check=True)
     print("Automatic browser provisioning enabled for new and existing operators.")
