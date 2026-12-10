@@ -41,7 +41,9 @@ def dialer(widget, browser_agent, monkeypatch, factory):
     leads = {2000+i: {'id': 2000+i, 'name': f'Deal {i}', 'responsible_user_id': owner,
         'pipeline_id': 10 if i <= 5 else 20, 'status_id': 11 if i <= 5 else 21,
         '_embedded': {'contacts': [{'id': 1000+i, 'is_main': True}]}} for i in range(1, 13)}
-    data = {'contacts': contacts, 'leads': leads, 'reads': [], 'barrier': None, 'error': None, 'ignore_filters': False}
+    data = {'contacts': contacts, 'leads': leads, 'reads': [], 'barrier': None, 'error': None, 'ignore_filters': False,
+            'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
+                '_embedded': {'statuses': [{'id': pid+1, 'name': f'Stage {pid+1}'}]}} for pid in (10, 20)]}
 
     class CRM(AmoCRM):
         def __init__(self, config):
@@ -52,8 +54,7 @@ def dialer(widget, browser_agent, monkeypatch, factory):
             if data['error']:
                 raise data['error']
             if path == '/api/v4/leads/pipelines':
-                return {'_embedded': {'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
-                    '_embedded': {'statuses': [{'id': pid+1, 'name': f'Stage {pid+1}'}]}} for pid in (10, 20)]}}
+                return {'_embedded': {'pipelines': data['pipelines']}}
             if path in ('/api/v4/leads', '/api/v4/contacts'):
                 source = leads if path.endswith('leads') else contacts
                 ids = {int(value) for key, value in (params or {}).items() if key.startswith('filter[id]')}
@@ -62,6 +63,12 @@ def dialer(widget, browser_agent, monkeypatch, factory):
                     rows = [row for row in rows if row['pipeline_id'] == params['filter[statuses][0][pipeline_id]']
                             and row['status_id'] == params['filter[statuses][0][status_id]']
                             and row['responsible_user_id'] == params['filter[responsible_user_id][0]']]
+                if path.endswith('leads') and params and 'filter[statuses][0][pipeline_id]' in params:
+                    rows.sort(key=lambda row: row['id'], reverse=params.get('order[id]') == 'desc')
+                    offset = (int(params.get('page', 1))-1)*int(params['limit'])
+                    has_more = len(rows) > offset+int(params['limit'])
+                    return {'_embedded': {'leads': rows[offset:offset+int(params['limit'])]},
+                            '_links': {'next': {'href': '/api/v4/leads?page=2'}} if has_more else {}}
                 return {'_embedded': {path.rsplit('/', 1)[-1]: rows}}
             if path.startswith('/api/v4/users/'):
                 return {'id': owner, 'name': 'My manager'}
@@ -122,8 +129,8 @@ def finish(dialer, factory, call, success=True):
 def test_own_deals_filter_is_enforced_even_if_crm_returns_other_users_or_pipelines(dialer):
     dialer['leads'][2001]['responsible_user_id'] = 9999
     dialer['data']['ignore_filters'] = True
-    result = request(dialer, 'get', '/deals?pipeline_id=10&status_id=11&limit=10')
-    assert [row['lead_id'] for row in result['items']] == [2002, 2003, 2004, 2005]
+    result = request(dialer, 'get', '/deals?pipeline_id=10&status_id=11&limit=100')
+    assert [row['lead_id'] for row in result['items']] == [2005, 2004, 2003, 2002]
     query = next(params for path, params in dialer['reads'] if path == '/api/v4/leads')
     assert query['filter[responsible_user_id][0]'] == dialer['claims']['user_id']
     assert request(dialer, 'get', '/pipelines')['pipelines'][1]['statuses'][0]['id'] == 21
@@ -373,3 +380,58 @@ def test_active_item_cannot_be_removed_and_foreign_contact_cannot_be_added(diale
     assert response['error'] == 'dialer_item_started'
     response = request(dialer, 'post', f"/{current['id']}/items", {'items': [{**selection(dialer, 6), 'contact_id': 1007}]}, expected=403)
     assert response['error'] == 'contact_not_in_card'
+
+
+def test_new_deal_is_first_even_when_more_than_a_hundred_own_deals_match(dialer):
+    owner = dialer['claims']['user_id']
+    dialer['leads'].clear()
+    dialer['contacts'].clear()
+    for index in range(1, 152):
+        contact = {'id': 10000+index, 'name': f'Contact {index}',
+                   'custom_fields_values': [{'field_code': 'PHONE', 'values': [{'value': f'+7999{index:07d}'}]}]}
+        lead = {'id': 20000+index, 'name': f'Deal {index}', 'responsible_user_id': owner,
+                'pipeline_id': 10, 'status_id': 11, '_embedded': {'contacts': [{'id': contact['id'], 'is_main': True}]}}
+        if index <= 150:
+            dialer['contacts'][contact['id']] = contact
+            dialer['leads'][lead['id']] = lead
+    first = request(dialer, 'get', '/deals?pipeline_id=10&status_id=11&limit=100')
+    assert first['items'][0]['lead_id'] == 20150 and len(first['items']) == 100 and first['has_more']
+    # A newly created deal must appear on the next live read, without an ATS sync.
+    dialer['contacts'][contact['id']] = contact
+    dialer['leads'][lead['id']] = lead
+    refreshed = dialer['client'].get(BASE+'/deals?pipeline_id=10&status_id=11&limit=100', headers=dialer['headers'])
+    assert refreshed.status_code == 200 and refreshed.headers['cache-control'] == 'no-store'
+    assert [row['lead_id'] for row in refreshed.json()['items']] == list(range(20151, 20051, -1))
+    second = request(dialer, 'get', '/deals?pipeline_id=10&status_id=11&limit=100&page=2')
+    assert [row['lead_id'] for row in second['items']] == list(range(20051, 20000, -1)) and not second['has_more']
+    query = next(params for path, params in dialer['reads'] if path == '/api/v4/leads')
+    assert query['order[id]'] == 'desc' and query['filter[responsible_user_id][0]'] == owner
+
+
+def test_pipeline_stages_follow_their_own_order_and_hidden_unsorted_is_not_a_stage(dialer):
+    dialer['data']['pipelines'] = [
+        {'id': 20, 'name': 'Second', 'sort': 20, 'is_unsorted_on': True, '_embedded': {'statuses': [
+            {'id': 22, 'name': 'Second later', 'sort': 30, 'pipeline_id': 20, 'type': 0},
+            {'id': 21, 'name': 'Incoming enabled', 'sort': 10, 'pipeline_id': 20, 'type': 1}]}},
+        {'id': 10, 'name': 'Call centre', 'sort': 10, 'is_unsorted_on': False, '_embedded': {'statuses': [
+            {'id': 12, 'name': 'Next stage', 'sort': 30, 'pipeline_id': 10, 'type': 0},
+            {'id': 11, 'name': 'БАЗА КОНТАКТОВ', 'sort': 20, 'pipeline_id': 10, 'type': 0},
+            {'id': 99, 'name': 'Неразобранное', 'sort': 0, 'pipeline_id': 10, 'type': 1},
+            {'id': 1, 'name': 'Legacy incoming', 'sort': 5, 'pipeline_id': 10},
+            {'id': 13, 'name': 'Неразобранное', 'sort': 40, 'pipeline_id': 10, 'type': 0},
+            {'id': 77, 'name': 'Another pipeline stage', 'sort': 1, 'pipeline_id': 20, 'type': 0}]}},
+        {'id': 30, 'name': 'Archived', 'is_archive': True, '_embedded': {'statuses': []}},
+    ]
+    response = dialer['client'].get(BASE+'/pipelines', headers=dialer['headers'])
+    assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+    rows = response.json()['pipelines']
+    assert [row['id'] for row in rows] == [10, 20]
+    assert [row['id'] for row in rows[0]['statuses']] == [11, 12, 13]
+    assert [row['id'] for row in rows[1]['statuses']] == [21, 22]
+    # The flag is a pipeline setting, not a hardcoded test against Russian names.
+    dialer['data']['pipelines'][1]['is_unsorted_on'] = True
+    updated = request(dialer, 'get', '/pipelines')['pipelines']
+    assert updated[0]['statuses'][0]['id'] == 99
+    dialer['data']['pipelines'][1].pop('is_unsorted_on')
+    without_flag = request(dialer, 'get', '/pipelines')['pipelines']
+    assert [row['id'] for row in without_flag[0]['statuses']] == [11, 12, 13]

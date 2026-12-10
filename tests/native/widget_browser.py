@@ -262,7 +262,7 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                     break
             time.sleep(0.05)
         with factory() as db:
-            attempts = db.scalars(select(Attempt)).all()
+            attempts = db.scalars(select(Attempt).order_by(Attempt.created_at, Attempt.id)).all()
             assert len(attempts) == (2 if widget["parallel"] or widget["bulk"] else 1)
             assert all(row.status == "completed" for row in attempts), [(row.status, row.reason) for row in attempts]
             if widget["parallel"]:

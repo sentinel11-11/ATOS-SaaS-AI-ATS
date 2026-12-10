@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
@@ -195,26 +195,36 @@ def candidate(lead, contact):
 
 
 @router.get("/pipelines")
-def pipelines(auth=Depends(widget_principal), db=Depends(session)):
+def pipelines(response: Response, auth=Depends(widget_principal), db=Depends(session)):
+    response.headers["Cache-Control"] = "no-store"
     with crm_connection(db, auth) as crm:
-        rows = crm.pipelines()
+        # amoCRM includes the system unsorted status even when it is disabled.
+        # Its visibility belongs to the pipeline, independently of its name.
+        rows = sorted(crm.pipelines(), key=lambda row: int(row.get("sort") or 0))
         return {"ok": True, "pipelines": [{"id": int(row["id"]), "name": str(row.get("name") or "")[:120],
             "statuses": [{"id": int(stage["id"]), "name": str(stage.get("name") or "")[:120]}
-                         for stage in (row.get("_embedded", {}).get("statuses") or row.get("statuses") or [])]}
+                         for stage in sorted(row.get("_embedded", {}).get("statuses") or row.get("statuses") or [],
+                                             key=lambda stage: int(stage.get("sort") or 0))
+                         if (stage.get("pipeline_id") is None or int(stage["pipeline_id"]) == int(row["id"]))
+                         and (row.get("is_unsorted_on", False) or (
+                             int(stage.get("type") or 0) != 1 and int(stage["id"]) != 1))
+                         and not stage.get("is_deleted") and not stage.get("is_archive")]}
             for row in rows if not row.get("is_archive") and row.get("id")]}
 
 
 @router.get("/deals")
-def deals(pipeline_id: int = Query(gt=0), status_id: int = Query(gt=0), page: int = Query(1, ge=1, le=10000),
+def deals(response: Response, pipeline_id: int = Query(gt=0), status_id: int = Query(gt=0), page: int = Query(1, ge=1, le=10000),
           limit: int = Query(25, ge=1, le=100), auth=Depends(widget_principal), db=Depends(session)):
+    response.headers["Cache-Control"] = "no-store"
     with crm_connection(db, auth) as crm:
         response = crm.read("/api/v4/leads", {"filter[responsible_user_id][0]": auth.amo_user_id,
             "filter[statuses][0][pipeline_id]": pipeline_id, "filter[statuses][0][status_id]": status_id,
-            "page": page, "limit": limit, "with": "contacts", "order[id]": "asc"})
+            "page": page, "limit": limit, "with": "contacts", "order[id]": "desc"})
         rows = [row for row in response.get("_embedded", {}).get("leads", [])
                 if int(row.get("responsible_user_id") or 0) == auth.amo_user_id
                 and int(row.get("pipeline_id") or 0) == pipeline_id and int(row.get("status_id") or 0) == status_id
-                and not row.get("is_deleted") and not row.get("deleted_at")][:limit]
+                and not row.get("is_deleted") and not row.get("deleted_at")]
+        rows = sorted(rows, key=lambda row: int(row["id"]), reverse=True)[:limit]
         ids = [int(link["id"]) for row in rows for link in linked_contacts(row)[:10]]
         by_id = read_contacts(crm, ids)
         result = []

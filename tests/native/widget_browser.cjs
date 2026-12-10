@@ -90,7 +90,7 @@ server.on('upgrade',(req,socket,head)=>{
     if(cfg.bulk){
       await page.locator('.rats-agent-toggle').click();
       await page.locator('.rats-agent-dialer').click();
-      await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===1);
+      await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===2);
       await page.locator('.rats-dialer-load').click();
       await page.locator('.rats-dialer-candidate').first().waitFor();
       await page.locator('.rats-dialer-all').click();

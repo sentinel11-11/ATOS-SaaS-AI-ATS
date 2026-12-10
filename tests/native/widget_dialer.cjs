@@ -12,7 +12,7 @@ const root=path.resolve(__dirname,'../..');
   await page.route('https://omkr.amocrm.ru/**',route=>route.fulfill({contentType:'text/html',body:'<html><body style="background:#122936;color:#eee;font:16px Arial"><main><h1>Сделки amoCRM</h1><p>Проверка последовательного обзвона</p></main></body></html>'}));
   await page.goto('https://omkr.amocrm.ru/leads/list/');
   await page.evaluate(()=>{
-   const f=window.fixture={batch:null,started:[],concurrent:0,maxConcurrent:0,agent:null,active:null,mic:0,callOrdinal:0,nextRequests:0,selectedRows:[],uaCount:0};
+   const f=window.fixture={batch:null,started:[],concurrent:0,maxConcurrent:0,agent:null,active:null,mic:0,callOrdinal:0,nextRequests:0,selectedRows:[],uaCount:0,requests:[],metaReads:0};
    class UA{constructor(){this.events={};f.ua=this;f.uaCount++;}on(name,callback){this.events[name]=callback;}start(){this.events.registered();}stop(){}}
    window.RATSJsSIP={UA,WebSocketInterface:class{}};
    Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{f.mic++;if(f.denyMic)throw new DOMException('Denied','NotAllowedError');return {getTracks:()=>[{stop(){}}]};}}});
@@ -34,13 +34,13 @@ const root=path.resolve(__dirname,'../..');
    function request(options){
     const pending=Promise.resolve().then(()=>{
      const url=new URL(options.url),p=url.pathname.replace('/api/v1/amo/widget/v2','');
-     const method=options.type||options.method||'GET';let body={};try{body=JSON.parse(options.data||'{}');}catch{}
+     const method=options.type||options.method||'GET';f.requests.push({path:p,method,cache:options.cache});let body={};try{body=JSON.parse(options.data||'{}');}catch{}
      if(p==='/me')return {operator_id:'operator',amo_user_id:7654321,operator_name:'Оператор',status:f.active&&!['ended','failed'].includes(f.active.state)?'busy':'free',browser_available:true};
      if(p==='/agent/lease'){f.agent=body.session_id;return {ok:true};}
      if(p==='/webrtc/config')return {ready:true,wss_url:'wss://ats.example.invalid/ws',sip_uri:'sip:manager@ats.example.invalid',sip_password:'fixture'};
      if(p==='/agent/calls')return {ok:true,calls:[]};
-     if(p==='/dialer/pipelines')return {ok:true,pipelines:[{id:10,name:'Первая воронка',statuses:[{id:11,name:'Первый этап'}]},{id:20,name:'Вторая воронка',statuses:[{id:21,name:'Второй этап'}]}]};
-     if(p==='/dialer/deals'){const first=url.searchParams.get('pipeline_id')==='10'?1:6;return {ok:true,items:Array.from({length:5},(_,i)=>candidate(first+i)),has_more:false};}
+     if(p==='/dialer/pipelines'){f.metaReads++;return {ok:true,pipelines:[{id:10,name:'Первая воронка',statuses:[{id:11,name:'Первый этап'}]},{id:20,name:'Вторая воронка',statuses:[{id:21,name:'Второй этап'},...(f.newStage?[{id:22,name:'Новый этап'}]:[])]}]};}
+     if(p==='/dialer/deals'){const first=url.searchParams.get('pipeline_id')==='10'?1:6;const result={ok:true,items:[...(f.extraLead&&first===1?[{...candidate(99),pipeline_id:10,status_id:11,lead_name:'Новая сделка'}]:[]),...Array.from({length:5},(_,i)=>candidate(first+i))],has_more:false};return f.holdDeals?new Promise(resolve=>{f.resolveDeals=()=>resolve(result);}):result;}
      if(p==='/dialer'&&method==='POST'){
       if(!f.batch||['completed','stopped'].includes(f.batch.state))f.batch={id:'batch',operator_id:'operator',amo_user_id:7654321,state:'draft',session_id:null,items:[],reason:''};
       return snapshot();
@@ -99,7 +99,7 @@ const root=path.resolve(__dirname,'../..');
   await page.evaluate(()=>fixture.install());
   await page.locator('.rats-agent-toggle').click();
   await page.locator('.rats-agent-dialer').click();
-  await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===2);
+  await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===3);
   const emptyBounds=await page.locator('#rats-browser-agent').boundingBox();
   assert.equal(emptyBounds.width,440);
   assert.ok(emptyBounds.height<=600,'Empty queue should fit its content instead of filling the CRM height');
@@ -109,6 +109,41 @@ const root=path.resolve(__dirname,'../..');
   await page.locator('.rats-dialer-candidate').first().waitFor();
   assert.equal(await page.locator('.rats-dialer-candidate').count(),5);
   assert.equal(await page.evaluate(()=>window.ratsExecuted),undefined);
+  // A new CRM deal must be visible on a fresh first-page read.
+  await page.evaluate(()=>fixture.extraLead=true);
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelector('.rats-dialer-candidate strong')?.textContent==='Новая сделка');
+  assert.equal(await page.locator('.rats-dialer-candidate').count(),6);
+  await page.evaluate(()=>fixture.extraLead=false);
+  await page.locator('.rats-dialer-limit').fill('100');
+  await page.evaluate(()=>fixture.holdDeals=true);
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>typeof fixture.resolveDeals==='function');
+  await page.locator('.rats-dialer-reset').click();
+  await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline').value===''&&!document.querySelector('.rats-dialer-pipeline').disabled);
+  assert.equal(await page.locator('.rats-dialer-stage').inputValue(),'');
+  assert.equal(await page.locator('.rats-dialer-limit').inputValue(),'10');
+  await page.evaluate(()=>{fixture.resolveDeals();fixture.holdDeals=false;});
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.rats-dialer-candidate').count(),0,'Late response must not undo reset');
+  assert.deepEqual(await page.evaluate(()=>fixture.started),[]);
+  assert.equal(await page.evaluate(()=>fixture.batch),null);
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'artifacts/widget-562-reset.png')});
+  // Changing the filter also invalidates a delayed response for the old stage.
+  await page.locator('.rats-dialer-pipeline').selectOption('10');
+  await page.evaluate(()=>{fixture.holdDeals=true;fixture.resolveDeals=null;});
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>typeof fixture.resolveDeals==='function');
+  await page.locator('.rats-dialer-pipeline').selectOption('20');
+  await page.evaluate(()=>fixture.holdDeals=false);
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelector('.rats-dialer-candidate strong')?.textContent==='Сделка 6');
+  await page.evaluate(()=>fixture.resolveDeals());await page.waitForTimeout(100);
+  assert.equal(await page.locator('.rats-dialer-candidate strong').first().textContent(),'Сделка 6');
+  await page.locator('.rats-dialer-pipeline').selectOption('10');
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===5);
+  assert.equal(await page.evaluate(()=>fixture.requests.filter(row=>row.path.startsWith('/dialer')).every(row=>row.cache===false)),true);
   await page.locator('.rats-dialer-all').click();await page.locator('.rats-dialer-add').click();
   await page.waitForFunction(()=>fixture.batch?.items.length===5);
   await page.locator('.rats-dialer-pipeline').selectOption('20');
@@ -153,6 +188,19 @@ const root=path.resolve(__dirname,'../..');
   assert.equal(await page.locator('#rats-dialer').isVisible(),false);
   await page.locator('.rats-agent-dialer').click();
   assert.equal(await page.locator('.rats-agent-current-hangup').isVisible(),true);
+  const currentId=await page.evaluate(()=>fixture.active.call_id);
+  await page.locator('.rats-dialer-picker').click();
+  await page.evaluate(()=>fixture.newStage=true);
+  await page.locator('.rats-dialer-reset').click();
+  await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline').value===''&&!document.querySelector('.rats-dialer-pipeline').disabled);
+  assert.equal(await page.evaluate(()=>fixture.active.call_id),currentId);
+  assert.equal(await page.evaluate(()=>fixture.concurrent),1);
+  assert.equal(await page.evaluate(()=>fixture.batch.items.length),10);
+  assert.equal(await page.evaluate(()=>fixture.started.length),2);
+  await page.locator('.rats-dialer-pipeline').selectOption('20');
+  assert.equal(await page.locator('.rats-dialer-stage option[value="22"]').count(),1,'Reset must refresh CRM stage metadata');
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===5);
   await page.locator('.rats-agent-toggle').click();
   assert.equal(await page.locator('#rats-dialer').isVisible(),false);
   assert.equal(await page.locator('#rats-browser-agent').evaluate(el=>el.getBoundingClientRect().width),310);
@@ -162,7 +210,7 @@ const root=path.resolve(__dirname,'../..');
   assert.equal(await page.locator('#rats-dialer:visible').count(),1);
   // Full body replacement must reattach the same workspace and restore filters.
   await page.evaluate(()=>{document.body.innerHTML='<main><h1>Список сделок</h1></main>';history.pushState({},'','/leads/list/');});
-  await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===2);
+  await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===3);
   assert.equal(await page.locator('.rats-dialer-pipeline').inputValue(),'20');
   assert.equal(await page.locator('.rats-dialer-stage').inputValue(),'21');
   assert.equal(await page.locator('.rats-dialer-candidate').count(),5);

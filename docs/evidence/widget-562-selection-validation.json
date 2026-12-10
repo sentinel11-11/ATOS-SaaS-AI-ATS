@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-10",
+  "widget_version": "5.6.2",
+  "schema_revision": "0021",
+  "regression": {
+    "server_tests": 536,
+    "frontend_tests": 99,
+    "native_webrtc_scenarios": 2,
+    "production_frontend_build": "passed",
+    "ruff": "passed",
+    "widget_archive_matches_source": true
+  },
+  "selection": {
+    "matching_deals": 151,
+    "page_limit": 100,
+    "newest_deal_on_first_page": true,
+    "second_page_verified": true,
+    "responsible_filter_enforced": true,
+    "live_reads_no_store": true
+  },
+  "stages": {
+    "pipeline_order_verified": true,
+    "stage_order_verified": true,
+    "disabled_unsorted_hidden": true,
+    "enabled_unsorted_visible": true,
+    "foreign_pipeline_stage_excluded": true,
+    "ordinary_stage_with_same_name_preserved": true
+  },
+  "reset": {
+    "pipeline_cleared": true,
+    "stage_cleared": true,
+    "limit_restored_to": 10,
+    "candidate_selection_cleared": true,
+    "metadata_refetched": true,
+    "late_response_ignored": true,
+    "queue_preserved": true,
+    "current_call_preserved": true
+  },
+  "browser": {
+    "viewport": [
+      1064,
+      984
+    ],
+    "panel_width": 440,
+    "panel_max_height": 600,
+    "sequential_calls": 10,
+    "peak_simultaneous_calls": 1
+  }
+}
