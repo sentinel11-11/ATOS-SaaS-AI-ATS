@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Save, Shield, PhoneCall, Cpu, RefreshCw, Key, CheckCircle, Database, Users, Plus, Edit2, Trash2, Server, Bot, Link, Code, Radio } from 'lucide-react';
 import { api, waitForJob } from '../api';
 import { summarizeSaveResults, saveAllBeforeAction } from '../settingsSave';
-import Modal from '../components/Modal';
+import OperatorEditor from '../components/OperatorEditor';
 import AmdSettings from '../components/AmdSettings';
 import RetentionSettings from '../components/RetentionSettings';
 
@@ -241,32 +241,10 @@ export default function Settings({ addToast, refreshKey }) {
     setEditingUser(usr);
   };
 
-  const handleSaveUser = async () => {
-    if (!editingUser || !editingUser.login) return addToast('Укажите логин пользователя', 'warn');
-    if ((!editingUser.id || editingUser.password) && (!editingUser.password || editingUser.password.length < 12)) {
-      return addToast('Пароль пользователя — минимум 12 символов', 'warn');
-    }
-
-    const res = await api('/users/save', {
-      body: {
-        id: editingUser.id,
-        login: editingUser.login,
-        name: editingUser.op_name || editingUser.name,
-        ext: editingUser.ext,
-        megafon_user: editingUser.megafon_user || '',
-        role: editingUser.role,
-        password: editingUser.password,
-        active: editingUser.active,
-      },
-    });
-
-    if (res && res.ok) {
-      addToast('Пользователь сохранён', 'ok');
-      setEditingUser(null);
-      loadAll();
-    } else {
-      addToast('Ошибка сохранения пользователя: ' + (res?.error || '?'), 'err');
-    }
+  const reloadUsers = async () => {
+    const res = await api('/users', {cache: false});
+    if (res?.ok && Array.isArray(res.users)) setUsers(res.users);
+    else addToast('Пользователь сохранён, но список сотрудников не обновился. Откройте настройки заново.', 'warn');
   };
 
   const handleDeleteUser = async (id) => {
@@ -1523,105 +1501,10 @@ export default function Settings({ addToast, refreshKey }) {
         </div>
       </div>
 
-      {/* Edit User / Operator Modal */}
-      <Modal
-        isOpen={!!editingUser}
-        onClose={() => setEditingUser(null)}
-        title={editingUser?.id ? `Пользователь @${editingUser.login}` : 'Новый пользователь / оператор'}
-      >
-        {editingUser && (
-          <div className="flex flex-col gap-4 text-xs">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="font-semibold text-muted block mb-1">Логин (для входа)</label>
-                <input
-                  className="w-full bg-[#0a1628] border border-line2 rounded-xl px-3 py-2 text-white outline-none focus:border-acc font-semibold"
-                  value={editingUser.login || ''}
-                  onChange={(e) => setEditingUser({ ...editingUser, login: e.target.value.toLowerCase().trim() })}
-                  placeholder="operator2"
-                />
-              </div>
-
-              <div>
-                <label className="font-semibold text-muted block mb-1">Имя оператора</label>
-                <input
-                  className="w-full bg-[#0a1628] border border-line2 rounded-xl px-3 py-2 text-white outline-none focus:border-acc"
-                  value={editingUser.op_name || editingUser.name || ''}
-                  onChange={(e) => setEditingUser({ ...editingUser, op_name: e.target.value })}
-                  placeholder="Иван Оператор"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="font-semibold text-muted block mb-1">Роль в системе</label>
-                <select
-                  className="w-full bg-[#0a1628] border border-line2 rounded-xl px-3 py-2 text-white outline-none focus:border-acc font-semibold"
-                  value={editingUser.role || 'operator'}
-                  onChange={(e) => setEditingUser({ ...editingUser, role: e.target.value })}
-                >
-                  <option value="operator">Оператор (принимает звонки)</option>
-                  <option value="admin">Администратор (полный доступ)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="font-semibold text-muted block mb-1">Внутренний номер</label>
-                <input
-                  className="w-full bg-[#0a1628] border border-line2 rounded-xl px-3 py-2 text-white outline-none focus:border-acc font-mono"
-                  value={editingUser.ext || ''}
-                  onChange={(e) => setEditingUser({ ...editingUser, ext: e.target.value })}
-                  placeholder="101"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="font-semibold text-muted block mb-1">
-                Пароль {editingUser.id ? '(оставить пустым — не менять)' : '(мин. 12 символов)'}
-              </label>
-              <input
-                type="password"
-                className="w-full bg-[#0a1628] border border-line2 rounded-xl px-3 py-2 text-white outline-none focus:border-acc"
-                value={editingUser.password || ''}
-                onChange={(e) => setEditingUser({ ...editingUser, password: e.target.value })}
-                placeholder="••••••••"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 pt-2">
-              <input
-                type="checkbox"
-                id="uActiveCheck"
-                checked={editingUser.active !== 0 && editingUser.active !== false}
-                onChange={(e) => setEditingUser({ ...editingUser, active: e.target.checked })}
-                className="accent-acc"
-              />
-              <label htmlFor="uActiveCheck" className="text-white font-medium cursor-pointer">
-                Доступ разрешён (активен)
-              </label>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 mt-4 pt-4 border-t border-line">
-              <button
-                type="button"
-                onClick={() => setEditingUser(null)}
-                className="px-4 py-2 rounded-xl bg-line/50 hover:bg-line text-white font-semibold text-xs"
-              >
-                Отмена
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveUser}
-                className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#5b8cff] to-[#3d6bff] hover:brightness-110 text-white font-bold text-xs shadow-lg shadow-acc/30"
-              >
-                Сохранить пользователя
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      {editingUser && (
+        <OperatorEditor key={editingUser.id || 'new'} user={editingUser} addToast={addToast}
+          onClose={() => setEditingUser(null)} onSaved={reloadUsers} />
+      )}
     </div>
   );
 }
