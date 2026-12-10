@@ -24,6 +24,24 @@ class PreparationError(ValueError):
     """A fixed diagnostic that never includes a configuration value."""
 
 
+def failure_diagnostic(exc):
+    """Identify the failing operation without printing paths, commands or secrets."""
+    details = [type(exc).__name__]
+    if isinstance(exc, OSError) and type(exc.errno) is int:
+        details.append(f"errno={exc.errno}")
+    if isinstance(exc, subprocess.CalledProcessError) and type(exc.returncode) is int:
+        details.append(f"exit_status={exc.returncode}")
+    trace, location = exc.__traceback__, None
+    while trace:
+        code = trace.tb_frame.f_code
+        if code.co_filename == __file__:
+            location = f"{code.co_name}:{trace.tb_lineno}"
+        trace = trace.tb_next
+    if location:
+        details.append(f"step={location}")
+    return ", ".join(details)
+
+
 def render_devices(devices, domain):
     if not re.fullmatch(r"[A-Za-z0-9.-]{1,200}", domain):
         raise PreparationError("Invalid browser SIP domain")
@@ -202,7 +220,11 @@ def install_auto_sync(env_file, asterisk_dir):
                       (project / "deploy/ubuntu" / name).read_text(), 0, 0, 0o644)
     subprocess.run(["systemd-analyze", "verify", *[f"/etc/systemd/system/{name}" for name in units]], check=True)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "reset-failed", units[0]], check=True)
+    # A fresh unit file need not be loaded yet. reset-failed does not load it
+    # and fails on a first installation; only failed services need resetting.
+    failed = subprocess.run(["systemctl", "is-failed", "--quiet", units[0]], check=False)
+    if failed.returncode == 0:
+        subprocess.run(["systemctl", "reset-failed", units[0]], check=True)
     subprocess.run(["systemctl", "enable", "--now", units[1]], check=True)
     subprocess.run(["systemctl", "start", units[0]], check=True)
     print("Automatic browser provisioning enabled for new and existing operators.")
@@ -278,8 +300,8 @@ def main():
     except PreparationError as exc:
         parser.exit(1, f"WebRTC preparation failed: {exc}\n")
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
-        # The exception might contain a private SQL/config value. Only expose its class.
-        parser.exit(1, f"WebRTC preparation failed ({type(exc).__name__}). Review configuration; private backups are retained.\n")
+        # Exception messages, commands and tracebacks may contain SQL/config secrets.
+        parser.exit(1, f"WebRTC preparation failed ({failure_diagnostic(exc)}). Review configuration; private backups are retained.\n")
 
 
 if __name__ == "__main__":
