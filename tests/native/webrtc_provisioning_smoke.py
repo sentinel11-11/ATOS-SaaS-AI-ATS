@@ -5,6 +5,7 @@ then run explicitly with PYTHONPATH=tests:tests/native and ATS_TEST_DATABASE_URL
 The container has no external network; no real calls are placed.
 """
 
+import configparser
 import json
 import os
 import shutil
@@ -22,11 +23,49 @@ from test_webrtc_setup import script
 
 profile, auto_config = profile_fixture, auto_config_fixture
 
+CAPABILITY_LAUNCHER = r'''
+import ctypes, os, sys
+
+class Header(ctypes.Structure):
+    _fields_ = [('version', ctypes.c_uint32), ('pid', ctypes.c_int)]
+
+class Data(ctypes.Structure):
+    _fields_ = [('effective', ctypes.c_uint32), ('permitted', ctypes.c_uint32),
+               ('inheritable', ctypes.c_uint32)]
+
+libc = ctypes.CDLL(None, use_errno=True)
+header, data = Header(0x20080522, 0), (Data * 2)()
+assert libc.capget(ctypes.byref(header), ctypes.byref(data)) == 0
+requested = [int(value) for value in sys.argv[1].split(',') if value]
+# Reproduce the VPS: root, SETUID allowed in the bounding set and NoNewPrivileges,
+# but SETUID
+# absent from permitted/effective capabilities unless explicitly retained.
+if 7 not in requested:
+    data[0].permitted &= ~(1 << 7)
+    data[0].effective &= ~(1 << 7)
+for cap in requested:
+    data[cap // 32].inheritable |= 1 << (cap % 32)
+assert libc.capset(ctypes.byref(header), ctypes.byref(data)) == 0
+for cap in requested:
+    assert libc.prctl(47, 2, cap, 0, 0) == 0, 'PR_CAP_AMBIENT_RAISE failed'
+os.execv(sys.executable, [sys.executable, '-c', sys.argv[2]])
+'''
+
 EXPORT_DRIVER = r'''
-import ctypes, json, os, pwd, runpy, stat
+import ctypes, json, os, pwd, runpy, stat, subprocess, sys
 from pathlib import Path
 assert ctypes.CDLL(None).prctl(39, 0, 0, 0, 0) == 1, 'no_new_privs must be enabled'
 account = pwd.getpwnam('ats-beta')
+identity = subprocess.run([sys.executable, '-c',
+    'import json, os; from pathlib import Path; '
+    'print(json.dumps({"uid": os.geteuid(), "capabilities": [line for line in '
+    'Path("/proc/self/status").read_text().splitlines() '
+    'if line.startswith(("CapEff:", "CapPrm:", "CapAmb:"))]}))'],
+    user=account.pw_uid, group=account.pw_gid, extra_groups=[],
+    capture_output=True, text=True, check=True)
+identity = json.loads(identity.stdout)
+assert identity['uid'] == account.pw_uid
+assert all(int(line.split(':', 1)[1].strip(), 16) == 0 for line in identity['capabilities'])
 values = json.loads(Path('/input/export.json').read_text())
 folder = Path('/tmp/export')
 folder.mkdir(mode=0o700)
@@ -118,6 +157,11 @@ def test_real_service_uid_exports_private_devices_under_no_new_privileges_and_re
     source = tmp_path / "export.json"
     source.write_text(json.dumps(values))
     source.chmod(0o600)
+    unit = configparser.ConfigParser(interpolation=None)
+    unit.read(project / "deploy/ubuntu/ats-beta-webrtc-sync.service")
+    names = unit.get("Service", "AmbientCapabilities", fallback="").split()
+    capabilities = {"CAP_SETUID": 7, "CAP_SETGID": 6}
+    retained = ",".join(str(capabilities[name]) for name in names)
     dependencies = site.getsitepackages()[0]
     result = subprocess.run([
         "docker", "run", "--rm", "--network", "none", "--read-only",
@@ -128,7 +172,7 @@ def test_real_service_uid_exports_private_devices_under_no_new_privileges_and_re
         "--mount", f"type=bind,src={dependencies},dst=/deps,readonly",
         "--mount", f"type=bind,src={socket},dst=/var/run/postgresql,readonly",
         "--env", "PYTHONPATH=/deps:/opt/ats-beta/src", "--env", "PYTHONDONTWRITEBYTECODE=1",
-        "--entrypoint", "python3", image, "-c", EXPORT_DRIVER,
+        "--entrypoint", "python3", image, "-c", CAPABILITY_LAUNCHER, retained, EXPORT_DRIVER,
     ], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Real service UID/GID export passed" in result.stdout
