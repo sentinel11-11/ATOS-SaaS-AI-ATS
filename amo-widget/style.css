@@ -66,16 +66,60 @@
 @media(prefers-reduced-motion:reduce){.rats-agent-ringing .rats-agent-dot{animation:none}}
 @media(max-width:480px){.rats-agent-fallback{right:12px;bottom:12px}}
 
-/* Queue pane inside the persistent phone workspace. */
-.rats-dialer{display:flex;flex-direction:column;background:#10202e;color:#edf3fa;border:1px solid #385366;border-radius:16px;box-shadow:0 20px 70px #0008;font:13px/1.45 Arial,sans-serif;overflow:hidden}
-.rats-dialer[hidden]{display:none!important}.rats-dialer *{box-sizing:border-box}.rats-dialer button,.rats-dialer input,.rats-dialer select{font:inherit}.rats-dialer button{cursor:pointer;border-radius:7px;padding:8px 11px}.rats-dialer button:disabled{opacity:.45;cursor:default}.rats-dialer a{color:#ff9067;text-decoration:none}.rats-dialer a:hover{text-decoration:underline}.rats-dialer button:focus-visible,.rats-dialer a:focus-visible,.rats-dialer input:focus-visible,.rats-dialer select:focus-visible{outline:2px solid #80d7f0;outline-offset:2px}
-.rats-dialer-heading{padding:16px 18px;display:flex;justify-content:space-between;align-items:center;background:#152b3b;border-bottom:1px solid #385366}.rats-dialer-heading strong{font-size:17px}.rats-dialer-heading small{display:block;color:#9eb8ca;margin-top:3px}.rats-dialer-content{overflow:auto;min-height:0;padding:16px 18px}.rats-dialer-filters{display:grid;grid-template-columns:1fr 1fr 100px;gap:12px}.rats-dialer-filters label{color:#a7c0d0;font-size:11px}.rats-dialer-filters input,.rats-dialer-filters select{display:block;width:100%;margin-top:5px;border:1px solid #385366;border-radius:7px;background:#0b1925;color:#f1f5f8;padding:8px}.rats-dialer-load{grid-column:1/-1}.rats-dialer .rats-primary{background:#ff8258;color:#18222c;border:0;font-weight:700}.rats-dialer .rats-danger{background:#422b35;color:#ffafae;border:1px solid #75434b}.rats-dialer .rats-text{background:transparent;color:#b9d1df;border:1px solid #385366}.rats-dialer-subheading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:18px 0 9px}.rats-dialer-progress{font-size:11px;color:#a6c2d5}.rats-dialer-candidates{max-height:240px;overflow:auto}.rats-dialer-candidate{display:flex;gap:12px;align-items:center;padding:10px 4px;border-bottom:1px solid #2a4354;cursor:pointer}.rats-dialer-candidate input{accent-color:#ff8258;flex:none}.rats-dialer-candidate strong,.rats-dialer-candidate small{display:block;overflow-wrap:anywhere}.rats-dialer-candidate small{color:#a7c0d0;font-size:11px;margin-top:2px}.rats-dialer-selection-actions{display:flex;justify-content:space-between;gap:8px;margin-top:10px}.rats-dialer-queue{max-height:430px;overflow:auto}.rats-dialer-queue h4{font-size:12px;color:#afc5d3;margin:18px 0 7px}.rats-dialer-item{display:flex;justify-content:space-between;gap:12px;padding:12px 8px;border-bottom:1px solid #2b4353}.rats-dialer-item-body{display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:anywhere}.rats-dialer-item-body>a:first-child{font-size:15px;font-weight:700}.rats-dialer-item-body>a:not(:first-child){color:#9bbbd0;font-size:11px}.rats-dialer-item-body>small{font-size:11px;color:#9fc1d1}.rats-dialer-active{background:#234e55;border-radius:8px;border:1px solid #4d9d97}.rats-dialer-remove{align-self:center;flex:none}.rats-dialer-empty{color:#93b1c5;font-size:12px;padding:15px 0}.rats-dialer footer{padding:12px 18px 16px;border-top:1px solid #385366;background:#152b3b}.rats-dialer-feedback{font-size:12px;color:#f7c799;min-height:18px;margin-bottom:8px}.rats-dialer-controls{display:flex;gap:8px;flex-wrap:wrap}.rats-dialer-controls .rats-dialer-start{flex:1}
-@media(max-width:600px){.rats-dialer-filters{grid-template-columns:1fr 1fr}.rats-dialer-filters label:last-of-type{grid-column:1/-1}.rats-dialer-subheading{align-items:flex-start;flex-wrap:wrap}.rats-dialer-content{padding:12px}.rats-dialer-controls button{flex:1}.rats-dialer-heading{padding:12px}}
-.rats-dialer [hidden]{display:none!important}.rats-dialer-picker{margin-bottom:14px}
-
-/* A single expandable phone workspace contains both the phone and its queue. */
-.rats-agent-expanded{width:min(680px,calc(100vw - 36px));max-height:calc(100dvh - 36px);display:flex;flex-direction:column}.rats-agent-expanded>.rats-agent-toggle{flex:none;width:100%}.rats-agent-tabs{display:flex;gap:6px;flex:none;padding:0 14px 12px}.rats-agent-fallback .rats-agent-tabs button{display:inline-block;flex:1;margin:0;padding:10px;background:#152b3b;color:#b8d1df}.rats-agent-fallback .rats-agent-tabs button[aria-pressed=true]{color:#fff;border-color:#ff8258;background:#3c302e}.rats-agent-expanded>.rats-agent-details{min-height:0;overflow:auto;max-height:calc(100dvh - 160px)}.rats-agent-dialer-view{height:min(870px,calc(100dvh - 36px))}.rats-agent-tabs>.rats-agent-dialer{width:auto}.rats-agent-current{display:flex;gap:10px;align-items:center;flex:none;padding:10px 14px;background:#234b4d;border-top:1px solid #36676b}.rats-agent-current>div{flex:1;min-width:0}.rats-agent-current a{display:block;color:#ffbb98;font-weight:700;font-size:15px;overflow-wrap:anywhere;text-decoration:underline}.rats-agent-current small{display:block;color:#c0d8dd;font-size:11px;margin-top:3px}.rats-agent-fallback .rats-agent-current button{flex:none;width:auto;margin:0}.rats-agent-current>div{flex:1 1 180px}
-.rats-agent-fallback>.rats-dialer{position:static;inset:auto;z-index:auto;width:100%;max-width:none;min-height:0;flex:1;border:0;border-top:1px solid #385366;border-radius:0;box-shadow:none}.rats-agent-fallback>.rats-dialer>.rats-dialer-heading{padding:10px 16px;flex:none}.rats-agent-fallback>.rats-dialer>.rats-dialer-heading strong{font-size:14px}.rats-agent-fallback>.rats-dialer>.rats-dialer-content{flex:1;min-height:0}.rats-agent-fallback .rats-dialer-queue{max-height:none;overflow:visible}.rats-agent-fallback .rats-dialer footer{flex:none}.rats-agent-fallback .rats-dialer .rats-primary{background:#ff8258;border:0;color:#142331}.rats-agent-fallback .rats-dialer .rats-text{text-decoration:none}.rats-agent-fallback .rats-dialer-candidates{max-height:200px}
-@media(max-width:600px){.rats-agent-expanded{width:calc(100vw - 24px);max-height:calc(100dvh - 24px)}.rats-agent-dialer-view{height:calc(100dvh - 24px)}.rats-agent-current{flex-wrap:wrap}.rats-agent-current>div{min-width:50%}.rats-agent-fallback .rats-dialer-controls button{flex:1 1 40%}}
-
-.rats-agent-fallback .rats-dialer button{width:auto;margin:0}.rats-agent-fallback .rats-dialer-load{width:100%}.rats-agent-fallback .rats-dialer-picker{margin-bottom:14px}.rats-agent-fallback .rats-dialer footer{max-height:40dvh;overflow:auto}
+/* Compact phone workspace; the queue scrolls inside this single window. */
+.rats-agent-expanded{width:min(360px,calc(100vw - 36px));max-height:calc(100dvh - 36px);display:flex;flex-direction:column}
+.rats-agent-expanded>.rats-agent-toggle{flex:none;width:100%}
+.rats-agent-tabs{display:flex;gap:6px;flex:none;padding:0 12px 8px}
+.rats-agent-fallback .rats-agent-tabs button{display:inline-block;flex:1;min-width:0;width:auto;margin:0;padding:7px;background:#152b3b;color:#b8d1df}
+.rats-agent-fallback .rats-agent-tabs button[aria-pressed=true]{color:#fff;border-color:#ff8258;background:#3c302e}
+.rats-agent-expanded>.rats-agent-details{min-height:0;overflow:auto;max-height:calc(100dvh - 156px)}
+.rats-agent-dialer-view{width:min(440px,calc(100vw - 36px));max-height:min(600px,calc(100dvh - 36px));height:auto}
+.rats-agent-current{display:flex;gap:8px;align-items:center;flex:none;padding:8px 12px;background:#234b4d;border-top:1px solid #36676b;flex-wrap:wrap}
+.rats-agent-current>div{flex:1 1 160px;min-width:0}
+.rats-agent-current a{display:block;color:#ffbb98;font-weight:700;font-size:13px;overflow-wrap:anywhere;text-decoration:underline}
+.rats-agent-current small{display:block;color:#c0d8dd;font-size:11px;margin-top:2px}
+.rats-agent-fallback .rats-agent-current button{flex:none;width:auto;margin:0;padding:7px}
+.rats-agent-fallback>.rats-dialer{display:flex;flex-direction:column;width:100%;min-height:0;flex:1 1 auto;border-top:1px solid #385366;background:#10202e;color:#edf3fa;font:12px/1.4 Arial,sans-serif;overflow:hidden}
+.rats-dialer[hidden],.rats-dialer [hidden]{display:none!important}
+.rats-dialer *{box-sizing:border-box}
+.rats-dialer button,.rats-dialer input,.rats-dialer select{font:inherit}
+.rats-agent-fallback .rats-dialer button{width:auto;margin:0;padding:7px 9px;border-radius:6px;cursor:pointer}
+.rats-dialer button:disabled{opacity:.45;cursor:default}
+.rats-dialer a{color:#ff9067;text-decoration:none}
+.rats-dialer a:hover{text-decoration:underline}
+.rats-dialer button:focus-visible,.rats-dialer a:focus-visible,.rats-dialer input:focus-visible,.rats-dialer select:focus-visible{outline:2px solid #80d7f0;outline-offset:2px}
+.rats-dialer-heading{padding:9px 12px;flex:none;background:#152b3b;border-bottom:1px solid #385366}
+.rats-dialer-heading strong{font-size:13px}
+.rats-dialer-heading small{display:block;color:#9eb8ca;margin-top:2px;font-size:11px}
+.rats-dialer-content{flex:1 1 auto;min-height:0;max-height:min(330px,calc(100dvh - 260px));overflow:auto;padding:10px 12px}
+.rats-agent-fallback .rats-dialer-picker{margin-bottom:8px}
+.rats-dialer-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 64px;gap:8px}
+.rats-dialer-filters label{min-width:0;color:#a7c0d0;font-size:10px}
+.rats-dialer-filters input,.rats-dialer-filters select{display:block;width:100%;min-width:0;margin-top:4px;border:1px solid #385366;border-radius:6px;background:#0b1925;color:#f1f5f8;padding:6px}
+.rats-agent-fallback .rats-dialer-load{grid-column:1/-1;width:100%}
+.rats-agent-fallback .rats-dialer .rats-primary{background:#ff8258;color:#142331;border:0;font-weight:700}
+.rats-agent-fallback .rats-dialer .rats-danger{background:#422b35;color:#ffafae;border:1px solid #75434b}
+.rats-agent-fallback .rats-dialer .rats-text{background:transparent;color:#b9d1df;border:1px solid #385366;text-decoration:none}
+.rats-dialer-subheading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin:12px 0 7px}
+.rats-dialer-progress{font-size:10px;color:#a6c2d5}
+.rats-dialer-candidates{max-height:150px;overflow:auto}
+.rats-dialer-candidate{display:flex;gap:8px;align-items:center;padding:6px 2px;border-bottom:1px solid #2a4354;cursor:pointer}
+.rats-dialer-candidate input{accent-color:#ff8258;flex:none}
+.rats-dialer-candidate strong,.rats-dialer-candidate small{display:block;overflow-wrap:anywhere}
+.rats-dialer-candidate small{color:#a7c0d0;font-size:10px;margin-top:2px}
+.rats-dialer-selection-actions{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:8px}
+.rats-dialer-queue h4{font-size:11px;color:#afc5d3;margin:12px 0 6px}
+.rats-dialer-item{display:flex;justify-content:space-between;gap:8px;padding:8px 6px;border-bottom:1px solid #2b4353}
+.rats-dialer-item-body{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere}
+.rats-dialer-item-body>a:first-child{font-size:13px;font-weight:700}
+.rats-dialer-item-body>a:not(:first-child){color:#9bbbd0;font-size:10px}
+.rats-dialer-item-body>small{font-size:10px;color:#9fc1d1}
+.rats-dialer-active{background:#234e55;border-radius:6px;border:1px solid #4d9d97}
+.rats-dialer-remove{align-self:center;flex:none}
+.rats-dialer-empty{color:#93b1c5;font-size:11px;padding:5px 0;margin:6px 0}
+.rats-dialer footer{flex:none;padding:9px 12px 10px;border-top:1px solid #385366;background:#152b3b;max-height:35dvh;overflow:auto}
+.rats-dialer-feedback{font-size:11px;color:#f7c799;margin-bottom:7px}
+.rats-dialer-feedback:empty{display:none}
+.rats-dialer-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.rats-dialer-controls .rats-dialer-start,.rats-dialer-controls .rats-dialer-new{grid-column:1/-1}
+@media(max-width:480px){.rats-agent-expanded{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px)}.rats-agent-dialer-view{max-height:min(600px,calc(100dvh - 24px))}.rats-dialer-content{max-height:calc(100dvh - 260px)}}

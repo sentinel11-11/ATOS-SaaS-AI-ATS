@@ -360,6 +360,7 @@ class CallbackAffinity(Base):
     phone: Mapped[str] = mapped_column(String(16), primary_key=True)
     last_operator_id: Mapped[UUID]
     call_flow: Mapped[str] = mapped_column(String(24))
+    crm_context: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     dialed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     __table_args__ = (
@@ -607,6 +608,7 @@ class InboundCall(Owned, Base):
     destination: Mapped[str] = mapped_column(String(32), default="")
     contact_id: Mapped[UUID | None]
     contact_snapshot: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    crm_context: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     status: Mapped[str] = mapped_column(String(24), default="ringing")
     duration_seconds: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

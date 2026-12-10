@@ -30,7 +30,16 @@ from test_widget_protocol import widget as widget_fixture
 
 from ats.config import settings
 from ats.connections import save_provider_config
-from ats.models import Attempt, CallerNumber, Operator, Outbox, User, WidgetCall, WidgetDialer
+from ats.models import (
+    Attempt,
+    CallerNumber,
+    InboundCall,
+    Operator,
+    Outbox,
+    User,
+    WidgetCall,
+    WidgetDialer,
+)
 from ats.workers import Worker
 
 native_asterisk, callback, widget_base = asterisk_fixture, callback_fixture, widget_fixture
@@ -45,6 +54,7 @@ def widget(widget_base, factory, request, monkeypatch):
     widget["disconnect"] = request.param == "disconnect"
     widget["ringback"] = request.param == "ringback"
     widget["bulk"] = request.param == "bulk"
+    widget["incoming"] = request.param == "incoming"
     widget["recipient_id"] = widget["operator_id"]
     widget["recipient_amo_id"] = 7654321
     if request.param is True:
@@ -158,8 +168,8 @@ def test_native_unregistered_browser_fails_before_any_originate(factory, widget,
 
 
 @pytest.mark.parametrize("native_asterisk", ["browser"], indirect=True)
-@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk"], indirect=True,
-                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue"])
+@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming"], indirect=True,
+                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return"])
 def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_asterisk, turn_server, tmp_path, monkeypatch):
     from ats.api import app
 
@@ -175,6 +185,20 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
         time.sleep(0.02)
     assert server.started
     api_port = server.servers[0].sockets[0].getsockname()[1]
+    return_server = return_thread = None
+    if widget["incoming"]:
+        from ats.db import session
+        from ats.return_call_agi import app as return_app
+
+        return_app.dependency_overrides[session] = app.dependency_overrides[session]
+        return_server = uvicorn.Server(uvicorn.Config(return_app, uds=str(tmp_path / "native/return-call.sock"),
+                                                     log_level="error", access_log=False))
+        return_thread = threading.Thread(target=return_server.run, daemon=True)
+        return_thread.start()
+        deadline = time.monotonic() + 10
+        while not return_server.started and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert return_server.started
     ws_port = int(subprocess.check_output(["docker", "port", native_asterisk, "8088/tcp"], text=True).strip().rsplit(":", 1)[1])
     config_path = tmp_path / "fixture.json"
     config_path.write_text(json.dumps({"root": str(root), "apiPort": api_port, "wsPort": ws_port,
@@ -182,6 +206,7 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                                        "parallel": widget["parallel"], "disconnect": widget["disconnect"],
                                        "ringback": widget["ringback"],
                                        "bulk": widget["bulk"],
+                                       "incoming": widget["incoming"],
                                        "serverRingbackReference": bool(os.environ.get("ATS_NATIVE_CALLBACK_DIALPLAN"))}))
     # The Node process opens a TLS proxy and reports its port before launching Chromium.
     output = (tmp_path / "browser.log").open("w")
@@ -204,12 +229,22 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
         (tmp_path / "token.txt").write_text(jwt.encode({**widget["claims"], "aud": origin}, SECRET, algorithm="HS256"))
         (tmp_path / "recipient-token.txt").write_text(jwt.encode({**widget["claims"], "aud": origin,
             "user_id": widget["recipient_amo_id"]}, SECRET, algorithm="HS256"))
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 75
+        return_started, return_poll_at = False, 0
         while process.poll() is None and time.monotonic() < deadline:
             worker.schedule()
             worker.telephony()
             worker.call_control()
             worker.inbox()
+            if widget["incoming"] and (tmp_path / "return-ready").exists():
+                if not return_started:
+                    subprocess.run(["docker", "exec", "-d", native_asterisk, "python3", "/input/return_peer.py"], check=True)
+                    return_started = True
+                if time.monotonic() >= return_poll_at:
+                    result = subprocess.run(["docker", "exec", native_asterisk, "cat", "/tmp/return-peer-state.json"], capture_output=True, text=True)
+                    if result.returncode == 0:
+                        (tmp_path / "return-progress.json").write_text(result.stdout)
+                    return_poll_at = time.monotonic() + .25
             time.sleep(0.05)
         if process.poll() is None:
             process.terminate()
@@ -249,6 +284,10 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                 batch = db.scalar(select(WidgetDialer))
                 assert batch.state == "completed"
                 assert attempts[0].bridge_ended_at <= attempts[1].created_at
+            if widget["incoming"]:
+                incoming = db.scalar(select(InboundCall))
+                assert incoming.status == "completed" and incoming.duration_seconds > 0
+                assert incoming.crm_context["entity_type"] == "leads" and incoming.crm_context["entity_id"] == 101
         peer = json.loads(subprocess.check_output(["docker", "exec", native_asterisk, "cat", "/tmp/peer-state.json"], text=True))
         assert len(peer["invites"]) == (2 if widget["parallel"] or widget["bulk"] else 1)
         assert all(row["role"] == "customer" for row in peer["invites"])
@@ -260,3 +299,7 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
         server.should_exit = True
         thread.join(timeout=5)
         output.close()
+        if return_server:
+            return_server.should_exit = True
+            return_thread.join(timeout=5)
+            return_app.dependency_overrides.pop(session, None)

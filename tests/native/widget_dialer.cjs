@@ -7,7 +7,7 @@ const root=path.resolve(__dirname,'../..');
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(fs.existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),headless:true,args:['--no-sandbox','--autoplay-policy=document-user-activation-required']});
  try{
-  const context=await browser.newContext({viewport:{width:1440,height:1000}});
+  const context=await browser.newContext({viewport:{width:1064,height:984}});
   const page=await context.newPage();
   await page.route('https://omkr.amocrm.ru/**',route=>route.fulfill({contentType:'text/html',body:'<html><body style="background:#122936;color:#eee;font:16px Arial"><main><h1>Сделки amoCRM</h1><p>Проверка последовательного обзвона</p></main></body></html>'}));
   await page.goto('https://omkr.amocrm.ru/leads/list/');
@@ -100,6 +100,11 @@ const root=path.resolve(__dirname,'../..');
   await page.locator('.rats-agent-toggle').click();
   await page.locator('.rats-agent-dialer').click();
   await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===2);
+  const emptyBounds=await page.locator('#rats-browser-agent').boundingBox();
+  assert.equal(emptyBounds.width,440);
+  assert.ok(emptyBounds.height<=600,'Empty queue should fit its content instead of filling the CRM height');
+  fs.mkdirSync(path.join(root,'artifacts'),{recursive:true});
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'artifacts/widget-561-compact-empty.png')});
   await page.locator('.rats-dialer-load').click();
   await page.locator('.rats-dialer-candidate').first().waitFor();
   assert.equal(await page.locator('.rats-dialer-candidate').count(),5);
@@ -164,6 +169,12 @@ const root=path.resolve(__dirname,'../..');
   await page.waitForFunction(()=>document.querySelector('.rats-agent-current-state')?.textContent==='Разговор');
   const bar=await page.locator('.rats-agent-current-contact').boundingBox();
   assert.ok(bar.width>180&&bar.height<35,'Current phone must remain one readable line');
+  const activeBounds=await page.locator('#rats-browser-agent').boundingBox();
+  assert.equal(activeBounds.width,440);
+  assert.ok(activeBounds.height<=600);
+  assert.equal(await page.locator('.rats-dialer-content').evaluate(el=>el.scrollHeight>el.clientHeight),true);
+  assert.equal(await page.locator('.rats-dialer-start').isVisible(),true);
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'artifacts/widget-561-compact-active.png')});
   fs.mkdirSync(path.join(root,'artifacts'),{recursive:true});
   await page.screenshot({path:path.join(root,'artifacts/widget-560-active.png'),fullPage:true});
   for(let n=2;n<=10;n++){

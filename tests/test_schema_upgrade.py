@@ -57,7 +57,7 @@ def test_upgrade_preserves_beta_contacts_and_calls(factory):
             [".venv/bin/alembic", "upgrade", "head"], env=env, check=True, capture_output=True
         )
         with engine.connect() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0020"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0021"
             assert (
                 db.scalar(text("SELECT name FROM contacts WHERE id=:id"), {"id": cid}) == "Original"
             )
@@ -86,7 +86,7 @@ def test_upgrade_preserves_beta_contacts_and_calls(factory):
         rejected = subprocess.run([".venv/bin/alembic", "downgrade", "0019"], env=env, capture_output=True, text=True)
         assert rejected.returncode != 0 and "Stop browser dialer queues" in rejected.stderr
         with engine.begin() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0020"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0021"
             db.execute(text("UPDATE widget_dialers SET state='stopped'"))
         subprocess.run([".venv/bin/alembic", "downgrade", "0019"], env=env, check=True, capture_output=True)
         subprocess.run([".venv/bin/alembic", "upgrade", "head"], env=env, check=True, capture_output=True)
@@ -98,7 +98,7 @@ def test_upgrade_preserves_beta_contacts_and_calls(factory):
         )
         assert rejected.returncode != 0 and "Callback history/configuration exists" in rejected.stderr
         with engine.connect() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0020"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0021"
             assert db.scalar(text("SELECT channel_units FROM call_attempts WHERE id=:id"), {"id": attempt}) == 2
     finally:
         engine.dispose()

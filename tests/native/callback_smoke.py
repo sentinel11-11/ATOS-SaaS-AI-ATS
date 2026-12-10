@@ -30,7 +30,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
     (folder / "asterisk.conf").write_text(
         "[directories]\nastetcdir=/input\nastmoddir=/usr/lib/asterisk/modules\n"
         f"astvarlibdir=/var/lib/asterisk\nastdatadir={data_dir}\nastdbdir=/tmp\nastlogdir=/tmp\n"
-        "astrundir=/tmp\nastspooldir=/var/spool/asterisk\n[options]\nverbose=5\n"
+        "astrundir=/tmp\nastspooldir=/var/spool/asterisk\nastagidir=/tmp/agi\n[options]\nverbose=5\n"
     )
     (folder / "modules.conf").write_text("[modules]\nautoload=yes\n" + ("noload=app_amd.so\n" if mode == "amd_missing" else ""))
     (folder / "amd.conf").write_text("[general]\n")
@@ -74,6 +74,19 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
     (folder / "extensions.conf").write_text(
         (root / "deploy/asterisk/extensions-ats-beta.conf").read_text() + "\n" +
         Path(os.environ.get("ATS_NATIVE_CALLBACK_DIALPLAN", str(root / "deploy/asterisk/extensions-ats-beta-callback.conf"))).read_text())
+    if mode == "browser" and widget.get("incoming"):
+        with (folder / "pjsip.conf").open("a") as output:
+            output.write("\n[mcm-return]\ntype=endpoint\ntransport=transport-udp\ncontext=from-mcm\n"
+                         "disallow=all\nallow=alaw\ndirect_media=no\nidentify_by=ip\n"
+                         "[mcm-return-identify]\ntype=identify\nendpoint=mcm-return\nmatch=127.0.0.1/32\n")
+        with (folder / "extensions.conf").open("a") as output:
+            output.write("\n" + (root / "deploy/asterisk/extensions-ats-beta-return-call.conf").read_text())
+            output.write("\n[from-mcm]\nexten => _X.,1,Gosub(ats-beta-return-call,s,1(${EXTEN}))\n same => n,Hangup()\n")
+        agi = folder / "ats_return_call.py"
+        agi.write_text((root / "deploy/asterisk/agi/ats_return_call.py").read_text().replace(
+            "/run/ats-beta-return-call.sock", "/input/return-call.sock"))
+        agi.chmod(0o755)
+        shutil.copy(Path(__file__).with_name("sip_return_peer.py"), folder / "return_peer.py")
     shutil.copy(Path(__file__).with_name("sip_callback_peer.py"), folder / "sip_peer.py")
     sounds = folder / "sounds/ats-beta"
     sounds.mkdir(parents=True)
@@ -88,6 +101,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
         "mkdir -p /usr/share/asterisk; cp -an /var/lib/asterisk/. /usr/share/asterisk/; "
         "mkdir -p /var/spool/asterisk/monitor/ats-beta /var/lib/asterisk/sounds/ats-beta; "
         "cp /input/sounds/ats-beta/* /var/lib/asterisk/sounds/ats-beta/; "
+        "mkdir -p /tmp/agi; if test -f /input/ats_return_call.py; then cp /input/ats_return_call.py /tmp/agi/; chmod 755 /tmp/agi/ats_return_call.py; fi; "
         "exec asterisk -f -n -C /input/asterisk.conf",
     ], check=True, capture_output=True)
     try:

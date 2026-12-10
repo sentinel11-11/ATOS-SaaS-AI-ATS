@@ -675,6 +675,7 @@ class Worker:
                 is_widget_call = False
                 if "inbound_id" in payload:
                     attempt = repo.get(InboundCall, UUID(payload["inbound_id"]))
+                    widget_context = attempt.crm_context or {}
                     contact = repo.get(Contact, attempt.contact_id) if attempt.contact_id else None
                     deleted = attempt.contact_snapshot or {}
                     if contact is None and not deleted:

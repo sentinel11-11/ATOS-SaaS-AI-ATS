@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.6.0';
+    var VERSION = '5.6.1';
     var ROOT = 'rats-widget-root';
     var alive = false;
     var wired = false;
@@ -784,7 +784,7 @@ define(['jquery'], function ($) {
         '<div class="rats-dialer-content"><button type="button" class="rats-dialer-picker rats-text">Выбор контактов</button><div class="rats-dialer-filters">'+
         '<label>Воронка<select class="rats-dialer-pipeline" aria-label="Воронка обзвона"></select></label>'+
         '<label>Этап<select class="rats-dialer-stage" aria-label="Этап обзвона"></select></label>'+
-        '<label>Количество сделок<input class="rats-dialer-limit" aria-label="Количество сделок" type="number" min="1" max="100" value="10"></label>'+
+        '<label>Сделок<input class="rats-dialer-limit" aria-label="Количество сделок" type="number" min="1" max="100" value="10"></label>'+
         '<button type="button" class="rats-dialer-load rats-primary">Показать сделки</button></div>'+
         '<div class="rats-dialer-selection"><div class="rats-dialer-subheading"><strong>Выбор контактов</strong><button type="button" class="rats-dialer-all rats-text">Выбрать показанные</button></div>'+
         '<div class="rats-dialer-candidates"></div><div class="rats-dialer-selection-actions"><button type="button" class="rats-dialer-add rats-primary">Добавить выбранные</button><button type="button" class="rats-dialer-more rats-text" hidden>Следующие сделки</button></div></div>'+

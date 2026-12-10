@@ -182,6 +182,26 @@ server.on('upgrade',(req,socket,head)=>{
       if(await page.locator('.rats-dialer-completed').count()!==2)throw Error('Completed calls were classified incorrectly');
       console.log('PASS: two sequential calls through shipped queue, signed API, workers and real bidirectional WebRTC/SRTP');
     }
+    if(cfg.incoming){
+      fs.writeFileSync(path.join(cfg.folder,'return-ready'),'ready');
+      await page.locator('.rats-agent-answer:visible').waitFor({timeout:15000});
+      if(await page.locator('.rats-agent-open').getAttribute('href')!=='/leads/detail/101')throw Error('Return call lost the original outbound deal');
+      await page.waitForTimeout(3000);
+      const progress=JSON.parse(fs.readFileSync(path.join(cfg.folder,'return-progress.json'),'utf8'));
+      console.log('incoming ringback before answer',JSON.stringify(progress));
+      if(progress.answered||!progress.codes.includes(183)||progress.early_rtp<10||progress.early_ring_ratio<.25)throw Error('Caller has no audible ringback before operator answer');
+      await page.locator('.rats-agent-answer').click();
+      await page.waitForFunction(()=>document.querySelector('.rats-agent-title')?.textContent==='Разговор',null,{timeout:15000});
+      await page.waitForTimeout(1500);
+      const inbound=await page.evaluate(async()=>Array.from((await peers[1].getStats()).values()).filter(stat=>['inbound-rtp','outbound-rtp'].includes(stat.type)));
+      if(!inbound.some(s=>s.packetsReceived>10&&s.totalAudioEnergy>.001)||!inbound.some(s=>s.packetsSent>10))throw Error('Return conversation has no bidirectional decoded audio');
+      const connected=JSON.parse(fs.readFileSync(path.join(cfg.folder,'return-progress.json'),'utf8'));
+      console.log('incoming conversation after ringback',JSON.stringify(connected));
+      if(connected.voice_rtp<10||connected.voice_energy<=1||connected.voice_ring_ratio>.15)throw Error('Caller audio missing or ringback continued after answer');
+      await page.locator('.rats-agent-hangup').click();
+      await page.waitForFunction(()=>document.querySelector('.rats-call-state')?.textContent==='Завершён',null,{timeout:10000});
+      console.log('PASS: real incoming SIP early media, manual WebRTC answer, original deal link and two-way conversation');
+    }
     if(parallel){
       const state=await parallel.evaluate(async({port,token})=>(await fetch('https://localhost:'+port+'/api/v1/amo/widget/v2/me',{headers:{'X-Auth-Token':token}})).json(),{port,token});
       if(state.status!=='busy'||!await parallel.evaluate(()=>peers.some(pc=>pc.connectionState==='connected')))throw Error('First hangup interrupted second conversation or freed its operator');

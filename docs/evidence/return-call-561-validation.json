@@ -1,0 +1,72 @@
+{
+  "date": "2026-12-10",
+  "native_image": "ats-regression-asterisk-ubuntu:24.04",
+  "external_provider_contacted": false,
+  "before": {
+    "codes": [
+      100,
+      180
+    ],
+    "answered": false,
+    "early_rtp": 0,
+    "early_ring_ratio": 0,
+    "voice_rtp": 0,
+    "voice_energy": 0,
+    "voice_ring_ratio": 0,
+    "ended": false
+  },
+  "after_before_answer": {
+    "codes": [
+      100,
+      183
+    ],
+    "answered": false,
+    "early_rtp": 158,
+    "early_ring_ratio": 0.9962,
+    "voice_rtp": 0,
+    "voice_energy": 0,
+    "voice_ring_ratio": 0,
+    "ended": false
+  },
+  "after_conversation": {
+    "codes": [
+      100,
+      183,
+      200
+    ],
+    "answered": true,
+    "early_rtp": 195,
+    "early_ring_ratio": 0.9962,
+    "voice_rtp": 75,
+    "voice_energy": 9355209,
+    "voice_ring_ratio": 0.0001,
+    "ended": false
+  },
+  "widget": {
+    "version": "5.6.1",
+    "queue_width_px": 440,
+    "queue_max_height_px": 600,
+    "previous_width_px": 680,
+    "previous_max_height_px": 870,
+    "sequential_calls": 10,
+    "peak_simultaneous_calls": 1
+  },
+  "checks": [
+    "original admitted deal on incoming return",
+    "SIP 183 and 425 Hz early ringback before answer",
+    "manual operator answer before SIP 200",
+    "ringback stops and bidirectional decoded voice works",
+    "outgoing browser ringback to voice",
+    "two real sequential WebRTC calls",
+    "compact widget and unchanged queue workflow",
+    "managed dialplan upgrade with backup and active-call guard"
+  ],
+  "regression": {
+    "server_tests": 534,
+    "frontend_tests": 99,
+    "native_webrtc_scenarios": 3,
+    "production_frontend_build": "passed",
+    "ruff": "passed",
+    "widget_zip_matches_source": true
+  }
+}

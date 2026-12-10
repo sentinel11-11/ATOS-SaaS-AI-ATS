@@ -126,6 +126,7 @@ def reserve_route(db, tenant_id, external_id, raw_phone, destination):
     if not target:
         return {}
     dial, session_id, caller_number = target
+    inbound.crm_context = dict(affinity.crm_context or {})
     token = secrets.token_hex(24) if session_id else None
     db.add(InboundCallback(
         tenant_id=tenant_id, inbound_id=inbound.id, operator_id=operator.id,
@@ -208,8 +209,9 @@ def browser_projection(db, route, inbound):
         "reason": "operator_unavailable" if state == "failed" else "",
         "is_participant": True,
         "context": {
-            "contact_id": contact.crm_contact_id if contact else None,
-            "contact_name": contact.name if contact else inbound.phone,
+            **(inbound.crm_context or {}),
+            "contact_id": (inbound.crm_context or {}).get("contact_id") or (contact.crm_contact_id if contact else None),
+            "contact_name": (inbound.crm_context or {}).get("contact_name") or (contact.name if contact else inbound.phone),
             "phone": inbound.phone,
         },
     }
