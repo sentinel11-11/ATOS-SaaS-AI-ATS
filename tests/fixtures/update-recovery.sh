@@ -32,6 +32,7 @@ SCRIPT
 cat >/usr/bin/systemctl <<'SCRIPT'
 #!/bin/sh
 printf 'systemctl %s\n' "$*" >>/tmp/update-events
+if test "$*" = 'is-active --quiet ats-beta-webrtc-sync.timer' && test -f /tmp/timer-inactive; then exit 3; fi
 SCRIPT
 cat >/usr/bin/curl <<'SCRIPT'
 #!/bin/sh
@@ -106,6 +107,15 @@ test "$(tail -n 2 /tmp/update-events | head -n 1)" = 'health probe'
 test "$(tail -n 1 /tmp/update-events)" = 'automatic browser provisioning checked'
 grep -Fxq 'systemctl start ats-beta-api ats-beta-worker@scheduler ats-beta-worker@telephony ats-beta-worker@inbox ats-beta-worker@crm' /tmp/update-events
 rm /tmp/webrtc-failure
+
+# Updating the application preserves an existing deliberately stopped timer.
+touch /etc/systemd/system/ats-beta-webrtc-sync.timer /tmp/timer-inactive /tmp/webrtc-failure
+: >/tmp/update-events
+bash /input/update-beta.sh
+grep -Fxq 'health probe' /tmp/update-events
+if grep -Fq 'automatic browser provisioning checked' /tmp/update-events; then exit 1; fi
+if grep -Fq 'systemctl start ats-beta-webrtc-sync' /tmp/update-events; then exit 1; fi
+rm /tmp/timer-inactive /tmp/webrtc-failure
 
 # An active call must stop the retry before installation and restore the scheduler.
 psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 -c "INSERT INTO call_attempts VALUES ('answered')"

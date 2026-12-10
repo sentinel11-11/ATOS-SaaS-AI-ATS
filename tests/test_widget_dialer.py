@@ -1,0 +1,375 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from uuid import UUID, uuid4
+
+import jwt
+import pytest
+from sqlalchemy import func, select
+from test_mobile_callback import callback as callback_fixture
+from test_widget_protocol import SECRET
+from test_widget_protocol import browser_agent as browser_agent_fixture
+from test_widget_protocol import widget as widget_fixture
+
+from ats.adapters import AmoCRM, Rejected, Retryable
+from ats.config import settings
+from ats.models import (
+    Attempt,
+    CallerNumber,
+    Campaign,
+    Operator,
+    OperatorDevice,
+    Tenant,
+    WidgetCall,
+    WidgetDialer,
+    now,
+)
+from ats.services import finish_attempt, schedule_one
+from ats.workers import Worker
+
+callback, widget, browser_agent = callback_fixture, widget_fixture, browser_agent_fixture
+BASE = '/api/v1/amo/widget/v2/dialer'
+CALLS = '/api/v1/amo/widget/v2/calls'
+
+
+@pytest.fixture
+def dialer(widget, browser_agent, monkeypatch, factory):
+    owner = widget['claims']['user_id']
+    contacts = {1000+i: {'id': 1000+i, 'name': f'Contact {i}', 'responsible_user_id': owner,
+        'custom_fields_values': [{'field_code': 'PHONE', 'values': [{'value': f'+79990001{i:03d}'}]}]}
+        for i in range(1, 13)}
+    leads = {2000+i: {'id': 2000+i, 'name': f'Deal {i}', 'responsible_user_id': owner,
+        'pipeline_id': 10 if i <= 5 else 20, 'status_id': 11 if i <= 5 else 21,
+        '_embedded': {'contacts': [{'id': 1000+i, 'is_main': True}]}} for i in range(1, 13)}
+    data = {'contacts': contacts, 'leads': leads, 'reads': [], 'barrier': None, 'error': None, 'ignore_filters': False}
+
+    class CRM(AmoCRM):
+        def __init__(self, config):
+            pass
+
+        def read(self, path, params=None):
+            data['reads'].append((path, params))
+            if data['error']:
+                raise data['error']
+            if path == '/api/v4/leads/pipelines':
+                return {'_embedded': {'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
+                    '_embedded': {'statuses': [{'id': pid+1, 'name': f'Stage {pid+1}'}]}} for pid in (10, 20)]}}
+            if path in ('/api/v4/leads', '/api/v4/contacts'):
+                source = leads if path.endswith('leads') else contacts
+                ids = {int(value) for key, value in (params or {}).items() if key.startswith('filter[id]')}
+                rows = [row for key, row in source.items() if not ids or key in ids]
+                if path.endswith('leads') and params and 'filter[statuses][0][pipeline_id]' in params and not data['ignore_filters']:
+                    rows = [row for row in rows if row['pipeline_id'] == params['filter[statuses][0][pipeline_id]']
+                            and row['status_id'] == params['filter[statuses][0][status_id]']
+                            and row['responsible_user_id'] == params['filter[responsible_user_id][0]']]
+                return {'_embedded': {path.rsplit('/', 1)[-1]: rows}}
+            if path.startswith('/api/v4/users/'):
+                return {'id': owner, 'name': 'My manager'}
+            ident = int(path.rsplit('/', 1)[-1])
+            source = leads if '/leads/' in path else contacts
+            if ident not in source:
+                raise Rejected('crm_read_http_404')
+            if data['barrier'] and '/leads/' in path:
+                data['barrier'].wait(timeout=10)
+            return source[ident]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('ats.api_widget.AmoCRM', CRM)
+    monkeypatch.setattr('ats.widget_bulk.AmoCRM', CRM)
+    monkeypatch.setenv('ATS_TEST_DESTINATIONS', ','.join(f'+79990001{i:03d}' for i in range(15)))
+    settings.cache_clear()
+    with factory.begin() as db:
+        db.get(Tenant, widget['tenant_id']).max_channels = 1
+        for number in db.scalars(select(CallerNumber)):
+            number.cooldown_seconds = 0
+    return {**widget, **data, 'data': data, 'agent': browser_agent}
+
+
+def request(dialer, method, path='', body=None, expected=200):
+    response = getattr(dialer['client'], method)(BASE+path, headers=dialer['headers'], **({'json': body} if body is not None else {}))
+    assert response.status_code == expected, response.text
+    return response.json()
+
+
+def selection(dialer, index):
+    return {'lead_id': 2000+index, 'contact_id': 1000+index, 'phone': f'+79990001{index:03d}'}
+
+
+def batch(dialer, indexes=(1, 2, 3), start=False):
+    created = request(dialer, 'post', body={'client_request_id': str(uuid4())})['batch']
+    result = request(dialer, 'post', f"/{created['id']}/items", {'items': [selection(dialer, index) for index in indexes]})['batch']
+    if start:
+        result = request(dialer, 'post', f"/{result['id']}/control", {'action': 'start', 'session_id': dialer['agent']})['batch']
+    return result
+
+
+def advance(dialer, current):
+    return request(dialer, 'post', f"/{current['id']}/next", {'session_id': dialer['agent']})['batch']
+
+
+def finish(dialer, factory, call, success=True):
+    response = dialer['client'].post(CALLS+f"/{call['call_id']}/start", headers=dialer['headers'])
+    assert response.status_code == 202, response.text
+    Worker(factory).schedule()
+    with factory.begin() as db:
+        attempt = db.scalar(select(Attempt).where(Attempt.status == 'prepared'))
+        assert attempt is not None
+        finish_attempt(db, attempt, 'completed' if success else 'failed', '' if success else 'no_answer')
+
+
+def test_own_deals_filter_is_enforced_even_if_crm_returns_other_users_or_pipelines(dialer):
+    dialer['leads'][2001]['responsible_user_id'] = 9999
+    dialer['data']['ignore_filters'] = True
+    result = request(dialer, 'get', '/deals?pipeline_id=10&status_id=11&limit=10')
+    assert [row['lead_id'] for row in result['items']] == [2002, 2003, 2004, 2005]
+    query = next(params for path, params in dialer['reads'] if path == '/api/v4/leads')
+    assert query['filter[responsible_user_id][0]'] == dialer['claims']['user_id']
+    assert request(dialer, 'get', '/pipelines')['pipelines'][1]['statuses'][0]['id'] == 21
+
+
+def test_mixed_pipelines_keep_selection_order_and_duplicate_contacts_are_not_dialed_twice(dialer, factory):
+    current = batch(dialer, (6, 2, 9, 1))
+    assert [row['lead_id'] for row in current['items']] == [2006, 2002, 2009, 2001]
+    result = request(dialer, 'post', f"/{current['id']}/items", {'items': [selection(dialer, 2), selection(dialer, 3)]})
+    assert result['added'] == 1 and result['duplicates'] == 1
+    assert len(result['batch']['items']) == 5
+    assert result['batch']['items'][0]['contact_url'] == 'https://omkr.amocrm.ru/contacts/detail/1006'
+    with factory() as db:
+        assert not db.scalar(select(WidgetCall))
+
+
+def test_ten_sequential_calls_advance_only_after_terminal_results(dialer, factory):
+    current = batch(dialer, tuple(range(1, 11)), start=True)
+    seen = []
+    for index in range(1, 11):
+        current = advance(dialer, current)
+        call = current['current_call']
+        assert call['context']['phone'] == selection(dialer, index)['phone']
+        seen.append(call['call_id'])
+        duplicate = advance(dialer, current)
+        assert duplicate['current_call']['call_id'] == call['call_id']
+        assert sum(row['state'] == 'active' for row in duplicate['items']) == 1
+        finish(dialer, factory, call, success=index % 2 == 0)
+    result = request(dialer, 'get')['batch']
+    assert result['state'] == 'completed' and len(set(seen)) == 10
+    assert result['counts']['completed'] == 5 and result['counts']['failed'] == 5
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(WidgetCall)) == 10
+        assert db.scalar(select(func.count()).select_from(Attempt)) == 10
+
+
+def test_parallel_next_requests_share_one_widget_call(dialer, factory):
+    current = batch(dialer, start=True)
+    dialer['data']['barrier'] = Barrier(2)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: advance(dialer, current), range(2)))
+    assert results[0]['current_call']['call_id'] == results[1]['current_call']['call_id']
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(WidgetCall)) == 1
+
+
+def test_dynamic_add_remove_and_pause_preserve_the_current_conversation(dialer, factory):
+    current = batch(dialer, (1, 2), start=True)
+    current = advance(dialer, current)
+    call_id = current['current_call']['call_id']
+    current = request(dialer, 'delete', f"/{current['id']}/items/{current['items'][1]['id']}")['batch']
+    current = request(dialer, 'post', f"/{current['id']}/items", {'items': [selection(dialer, 6)]})['batch']
+    paused = request(dialer, 'post', f"/{current['id']}/control", {'action': 'pause'})['batch']
+    assert paused['current_call']['call_id'] == call_id and paused['counts']['waiting'] == 1
+    assert advance(dialer, paused)['current_call']['call_id'] == call_id
+    with factory() as db:
+        assert not db.get(WidgetCall, UUID(call_id)).cancel_requested
+
+
+@pytest.mark.parametrize('change,reason', [('owner', 'dialer_responsible_changed'), ('phone', 'contact_phone_mismatch'), ('deleted', 'crm_card_unavailable')])
+def test_live_crm_changes_skip_the_affected_contact_without_calling_it(dialer, change, reason):
+    current = batch(dialer, (1, 2), start=True)
+    if change == 'owner':
+        dialer['leads'][2001]['responsible_user_id'] = 8888
+    elif change == 'phone':
+        dialer['contacts'][1001]['custom_fields_values'][0]['values'][0]['value'] = '+79990001012'
+    else:
+        del dialer['leads'][2001]
+    current = advance(dialer, current)
+    assert current['items'][0]['state'] == 'skipped' and current['items'][0]['reason'] == reason
+    assert current['current_call'] is None
+    assert advance(dialer, current)['current_call']['context']['phone'] == '+79990001002'
+
+
+def test_crm_outage_pauses_the_queue_instead_of_skipping_all_contacts(dialer, factory):
+    current = batch(dialer, start=True)
+    dialer['data']['error'] = Retryable('crm_read_unavailable')
+    current = advance(dialer, current)
+    assert current['state'] == 'paused' and current['reason'] == 'crm_read_failed'
+    assert current['counts']['waiting'] == 3
+    with factory() as db:
+        assert not db.scalar(select(WidgetCall))
+
+
+def test_running_queue_blocks_manual_parallel_calls(dialer):
+    batch(dialer, start=True)
+    response = dialer['client'].post(CALLS, headers=dialer['headers'], json={
+        'phone': '+79990001012', 'crm_contact_id': 1012, 'entity_type': 'leads', 'entity_id': 2012,
+        'mode': 'browser', 'client_request_id': str(uuid4()), 'protocol_version': 3, 'session_id': dialer['agent']})
+    assert response.status_code == 409 and response.json()['error'] == 'dialer_operator_reserved'
+
+
+def test_expired_browser_pauses_queue_and_a_new_tab_must_explicitly_resume(dialer, factory):
+    current = batch(dialer, start=True)
+    with factory.begin() as db:
+        db.scalar(select(OperatorDevice)).agent_expires_at = now() - timedelta(seconds=1)
+    current = request(dialer, 'get')['batch']
+    assert current['state'] == 'paused' and current['reason'] == 'responsible_browser_offline'
+    new_session = str(uuid4())
+    for name, extra in [('lease', {}), ('heartbeat', {'registered': True})]:
+        response = dialer['client'].post('/api/v1/amo/widget/v2/agent/'+name,
+            json={'session_id': new_session, **extra}, headers=dialer['headers'])
+        assert response.status_code == 200, response.text
+    dialer['agent'] = new_session
+    current = request(dialer, 'post', f"/{current['id']}/control", {'action': 'start', 'session_id': new_session})['batch']
+    assert advance(dialer, current)['current_call']['call_id']
+
+
+def test_queue_and_selection_cannot_be_accessed_by_another_signed_manager(dialer):
+    current = batch(dialer)
+    other = {**dialer['headers'], 'Origin': 'https://other.amocrm.ru'}
+    response = dialer['client'].get(BASE, headers=other)
+    assert response.status_code == 403
+    dialer['leads'][2006]['responsible_user_id'] = 9999
+    request(dialer, 'post', f"/{current['id']}/items", {'items': [selection(dialer, 6)]}, expected=403)
+    unknown = {**dialer['claims'], 'user_id': 9999}
+    response = dialer['client'].get(BASE, headers={**dialer['headers'], 'X-Auth-Token': jwt.encode(unknown, SECRET, algorithm='HS256')})
+    assert response.status_code == 409
+
+
+def test_scheduler_respects_the_running_dialer_reservation(dialer, factory, monkeypatch):
+    batch(dialer, start=True)
+    monkeypatch.setenv('ATS_MEDIA_ENABLED', 'true')
+    settings.cache_clear()
+    with factory.begin() as db:
+        db.get(Operator, dialer['operator_id']).connection_method = 'sip'
+        campaign = db.get(Campaign, dialer['campaign_id'])
+        campaign.status, campaign.mode = 'running', 'operator'
+        assert not schedule_one(db, dialer['tenant_id'])
+        assert not db.scalar(select(Attempt))
+
+
+def test_stop_keeps_results_and_cancels_only_waiting_items(dialer):
+    current = batch(dialer, start=True)
+    current = advance(dialer, current)
+    stopped = request(dialer, 'post', f"/{current['id']}/control", {'action': 'stop'})['batch']
+    assert stopped['state'] == 'stopped' and stopped['counts']['skipped'] == 2
+    assert stopped['current_call']['call_id'] == current['current_call']['call_id']
+
+
+def test_removing_and_readding_a_waiting_contact_moves_it_to_the_end(dialer):
+    current = batch(dialer, (1, 2, 3))
+    request(dialer, 'delete', f"/{current['id']}/items/{current['items'][0]['id']}")
+    current = request(dialer, 'post', f"/{current['id']}/items", {'items': [selection(dialer, 1)]})['batch']
+    assert [row['contact_id'] for row in current['items']] == [1002, 1003, 1001]
+    assert current['counts']['waiting'] == 3
+
+
+def test_browser_remove_route_has_a_valid_signed_widget_cors_preflight(dialer):
+    current = batch(dialer)
+    response = dialer['client'].options(BASE+f"/{current['id']}/items/{current['items'][0]['id']}", headers={
+        'Origin': 'https://omkr.amocrm.ru', 'Access-Control-Request-Method': 'DELETE',
+        'Access-Control-Request-Headers': 'X-Auth-Token'})
+    assert response.status_code == 200 and 'DELETE' in response.headers['access-control-allow-methods']
+
+
+def test_another_mapped_manager_cannot_read_or_mutate_this_queue(dialer, factory):
+    from ats.connections import save_provider_config
+    from ats.models import User
+
+    current = batch(dialer)
+    with factory.begin() as db:
+        user = User(tenant_id=dialer['tenant_id'], login='different-manager', role='operator', password_hash='fixture')
+        db.add(user)
+        db.flush()
+        db.add(Operator(tenant_id=user.tenant_id, user_id=user.id, name='Other manager', extension='705', status='free'))
+        db.flush()
+        save_provider_config(db, user.tenant_id, {'amocrm': {'operator_user_map': {'704': 7654321, '705': 9999}}})
+    headers = {**dialer['headers'], 'X-Auth-Token': jwt.encode({**dialer['claims'], 'user_id': 9999}, SECRET, algorithm='HS256')}
+    response = dialer['client'].get(BASE, headers=headers)
+    assert response.status_code == 200 and response.json()['batch'] is None
+    for path, body in [(f"/{current['id']}/control", {'action': 'stop'}),
+                       (f"/{current['id']}/next", {'session_id': dialer['agent']}),
+                       (f"/{current['id']}/items", {'items': [selection(dialer, 6)]})]:
+        assert dialer['client'].post(BASE+path, headers=headers, json=body).status_code == 404
+    assert dialer['client'].delete(BASE+f"/{current['id']}/items/{current['items'][0]['id']}", headers=headers).status_code == 404
+
+
+def test_reconciliation_required_never_advances_to_the_next_contact(dialer, factory):
+    current = batch(dialer, start=True)
+    current = advance(dialer, current)
+    dialer['client'].post(CALLS+f"/{current['current_call']['call_id']}/start", headers=dialer['headers'])
+    Worker(factory).schedule()
+    with factory.begin() as db:
+        attempt = db.scalar(select(Attempt))
+        attempt.status, attempt.reason = 'unknown', 'callback_evidence_missing'
+    current = advance(dialer, current)
+    assert current['state'] == 'paused' and current['reason'] == 'reconciliation_required'
+    assert current['counts']['active'] == 1 and current['counts']['waiting'] == 2
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(WidgetCall)) == 1
+
+
+def test_current_draft_call_is_rejected_if_responsible_changes_before_activation(dialer):
+    current = advance(dialer, batch(dialer, start=True))
+    dialer['leads'][2001]['responsible_user_id'] = 9999
+    response = dialer['client'].post(CALLS+f"/{current['current_call']['call_id']}/start", headers=dialer['headers'])
+    assert response.status_code == 409
+    current = request(dialer, 'get')['batch']
+    assert current['items'][0]['state'] == 'failed' and current['items'][0]['reason'] == 'responsible_changed'
+    assert advance(dialer, current)['current_call']['context']['phone'] == '+79990001002'
+
+
+def test_queue_restores_from_server_state_without_creating_another_call(dialer, factory):
+    current = advance(dialer, batch(dialer, start=True))
+    restored = request(dialer, 'get')['batch']
+    assert restored['id'] == current['id'] and restored['current_call']['call_id'] == current['current_call']['call_id']
+    retry = request(dialer, 'post', body={'client_request_id': str(uuid4())})['batch']
+    assert retry['id'] == current['id']
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(WidgetDialer)) == 1
+        assert db.scalar(select(func.count()).select_from(WidgetCall)) == 1
+
+
+def test_hangup_after_a_successful_conversation_counts_as_completed(dialer, factory):
+    current = advance(dialer, batch(dialer, (1, 2), start=True))
+    call = current['current_call']
+    finish(dialer, factory, call, success=True)
+    with factory.begin() as db:
+        db.get(WidgetCall, UUID(call['call_id'])).cancel_requested = True
+    current = advance(dialer, current)
+    assert current['items'][0]['state'] == 'completed' and not current['items'][0]['reason']
+    assert current['current_call']['call_id'] != call['call_id']
+
+
+def test_another_online_tab_cannot_steal_a_running_queue(dialer, factory):
+    from ats.webrtc import save_device
+
+    current = batch(dialer, start=True)
+    with factory.begin() as db:
+        endpoint = 'ats-web-' + uuid4().hex
+        save_device(db, db.get(Operator, dialer['operator_id']), endpoint, endpoint, 'x'*48, slot=1)
+    other = str(uuid4())
+    for name, extra in [('lease', {}), ('heartbeat', {'registered': True})]:
+        response = dialer['client'].post('/api/v1/amo/widget/v2/agent/'+name,
+            json={'session_id': other, **extra}, headers=dialer['headers'])
+        assert response.status_code == 200, response.text
+    for path, body in [('control', {'action': 'start', 'session_id': other}), ('next', {'session_id': other})]:
+        response = request(dialer, 'post', f"/{current['id']}/{path}", body, expected=409)
+        assert response['error'] == 'dialer_other_session'
+    assert advance(dialer, current)['current_call']['call_id']
+
+
+def test_active_item_cannot_be_removed_and_foreign_contact_cannot_be_added(dialer):
+    current = advance(dialer, batch(dialer, start=True))
+    response = request(dialer, 'delete', f"/{current['id']}/items/{current['items'][0]['id']}", expected=409)
+    assert response['error'] == 'dialer_item_started'
+    response = request(dialer, 'post', f"/{current['id']}/items", {'items': [{**selection(dialer, 6), 'contact_id': 1007}]}, expected=403)
+    assert response['error'] == 'contact_not_in_card'

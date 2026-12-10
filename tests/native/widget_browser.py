@@ -30,7 +30,7 @@ from test_widget_protocol import widget as widget_fixture
 
 from ats.config import settings
 from ats.connections import save_provider_config
-from ats.models import Attempt, Operator, Outbox, User, WidgetCall
+from ats.models import Attempt, CallerNumber, Operator, Outbox, User, WidgetCall, WidgetDialer
 from ats.workers import Worker
 
 native_asterisk, callback, widget_base = asterisk_fixture, callback_fixture, widget_fixture
@@ -38,12 +38,13 @@ TURN_IMAGE = "coturn/coturn@sha256:71c3c990283385567f11794ee692e3a47b66fd9b0bb39
 
 
 @pytest.fixture
-def widget(widget_base, factory, request):
+def widget(widget_base, factory, request, monkeypatch):
     widget = widget_base
     widget["cross"] = request.param is True
     widget["parallel"] = request.param == "parallel"
     widget["disconnect"] = request.param == "disconnect"
     widget["ringback"] = request.param == "ringback"
+    widget["bulk"] = request.param == "bulk"
     widget["recipient_id"] = widget["operator_id"]
     widget["recipient_amo_id"] = 7654321
     if request.param is True:
@@ -60,6 +61,36 @@ def widget(widget_base, factory, request):
                 "operator_user_map": {"704": 7654321, "705": 7654322},
             }})
         widget["raw_card"]["responsible_user_id"] = 7654322
+    if widget["bulk"]:
+        from ats import api_widget
+
+        base_crm = api_widget.AmoCRM
+        contacts = {123: {**widget["raw_contact"], "name": "Native customer"},
+                    124: {**widget["raw_contact"], "id": 124, "name": "Second customer",
+                          "custom_fields_values": [{"field_code": "PHONE", "values": [{"value": "+79990001001"}]}]}}
+        leads = {101+i: {"id": 101+i, "name": f"Native deal {i+1}", "responsible_user_id": 7654321,
+                        "pipeline_id": 10, "status_id": 11, "_embedded": {"contacts": [{"id": 123+i, "is_main": True}]}}
+                 for i in range(2)}
+
+        class CRM(base_crm):
+            def read(self, path, params=None):
+                if path == "/api/v4/leads/pipelines":
+                    return {"_embedded": {"pipelines": [{"id": 10, "name": "Native pipeline",
+                            "_embedded": {"statuses": [{"id": 11, "name": "Native stage"}]}}]}}
+                if path in ("/api/v4/leads", "/api/v4/contacts"):
+                    source = leads if path.endswith("leads") else contacts
+                    ids = {int(value) for key, value in (params or {}).items() if key.startswith("filter[id]")}
+                    return {"_embedded": {path.rsplit("/", 1)[-1]: [row for key, row in source.items() if not ids or key in ids]}}
+                for kind, source in (("leads", leads), ("contacts", contacts)):
+                    if path.startswith(f"/api/v4/{kind}/") and not path.endswith("/links"):
+                        return source[int(path.rsplit("/", 1)[-1])]
+                return super().read(path, params)
+
+        for module in ("api_widget", "widget_bulk", "workers"):
+            monkeypatch.setattr(f"ats.{module}.AmoCRM", CRM)
+        with factory.begin() as db:
+            for number in db.scalars(select(CallerNumber)):
+                number.cooldown_seconds = 0
     return widget
 
 
@@ -127,8 +158,8 @@ def test_native_unregistered_browser_fails_before_any_originate(factory, widget,
 
 
 @pytest.mark.parametrize("native_asterisk", ["browser"], indirect=True)
-@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback"], indirect=True,
-                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice"])
+@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk"], indirect=True,
+                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue"])
 def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_asterisk, turn_server, tmp_path, monkeypatch):
     from ats.api import app
 
@@ -150,6 +181,7 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                                        "folder": str(tmp_path), "cross": widget["cross"],
                                        "parallel": widget["parallel"], "disconnect": widget["disconnect"],
                                        "ringback": widget["ringback"],
+                                       "bulk": widget["bulk"],
                                        "serverRingbackReference": bool(os.environ.get("ATS_NATIVE_CALLBACK_DIALPLAN"))}))
     # The Node process opens a TLS proxy and reports its port before launching Chromium.
     output = (tmp_path / "browser.log").open("w")
@@ -196,7 +228,7 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
             time.sleep(0.05)
         with factory() as db:
             attempts = db.scalars(select(Attempt)).all()
-            assert len(attempts) == (2 if widget["parallel"] else 1)
+            assert len(attempts) == (2 if widget["parallel"] or widget["bulk"] else 1)
             assert all(row.status == "completed" for row in attempts), [(row.status, row.reason) for row in attempts]
             if widget["parallel"]:
                 assert len({row.route_snapshot["operator_endpoint"] for row in attempts}) == 2
@@ -213,8 +245,12 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
             assert call.initiator_user_id == db.get(Operator, widget["operator_id"]).user_id
             crm = db.scalar(select(Outbox).where(Outbox.kind == "crm"))
             assert crm.payload["amo_responsible_user_id"] == widget["recipient_amo_id"]
+            if widget["bulk"]:
+                batch = db.scalar(select(WidgetDialer))
+                assert batch.state == "completed"
+                assert attempts[0].bridge_ended_at <= attempts[1].created_at
         peer = json.loads(subprocess.check_output(["docker", "exec", native_asterisk, "cat", "/tmp/peer-state.json"], text=True))
-        assert len(peer["invites"]) == (2 if widget["parallel"] else 1)
+        assert len(peer["invites"]) == (2 if widget["parallel"] or widget["bulk"] else 1)
         assert all(row["role"] == "customer" for row in peer["invites"])
         assert peer["rtp_packets"] > 5
     finally:

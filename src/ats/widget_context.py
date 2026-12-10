@@ -115,9 +115,10 @@ def verify_responsible(db, call, config, crm_class):
     try:
         _, responsible = read_responsible(crm, context.get("entity_type", "contacts"),
                                           context.get("entity_id") or context.get("contact_id"))
+        if responsible != (context.get("responsible_user_id") or context.get("amo_user_id")):
+            raise Problem(409, "responsible_changed")
         operator, _ = mapped_operator(db, call.tenant_id, responsible)
-        if (responsible != (context.get("responsible_user_id") or context.get("amo_user_id"))
-            or operator.id != call.operator_id):
+        if operator.id != call.operator_id:
             raise Problem(409, "responsible_changed")
         if call.browser_session_id:
             device = device_for(db, call.tenant_id, call.operator_id, call.browser_session_id)

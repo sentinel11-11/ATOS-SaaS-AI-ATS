@@ -438,6 +438,10 @@ def agent_disconnect(request: Request, data: DisconnectCommand = Depends(read_di
 
 @router.post("/calls", status_code=202)
 def create_call(data: CallCommand, auth=Depends(widget_principal), db=Depends(session)):
+    return prepare_call(data, auth, db)
+
+
+def prepare_call(data, auth, db, *, dialer_item_id=None):
     config = settings_for_tenant(db, auth.p.tenant_id)
     try:
         phone = phone_from_import(data.phone)
@@ -454,6 +458,12 @@ def create_call(data: CallCommand, auth=Depends(widget_principal), db=Depends(se
         WidgetCall.client_request_id == data.client_request_id,
     ))
     if existing:
+        if dialer_item_id:
+            from ats.models import WidgetDialerItem
+
+            item = db.get(WidgetDialerItem, dialer_item_id)
+            if not item or item.call_id != existing.id:
+                raise Problem(409, "idempotency_key_reused")
         if existing.request_hash != fingerprint:
             raise Problem(409, "idempotency_key_reused")
         return call_response(db, existing, auth)
@@ -465,13 +475,19 @@ def create_call(data: CallCommand, auth=Depends(widget_principal), db=Depends(se
         _, responsible_id, imported = read_call_card(
             crm, data.entity_type, data.entity_id, data.crm_contact_id, phone,
         )
+        if dialer_item_id and responsible_id != auth.amo_user_id:
+            raise Problem(409, "dialer_responsible_changed")
         target, manager = manager_context(db, config, auth.p.tenant_id, responsible_id, crm)
         if target is None:
             raise Problem(409, "responsible_mapping_missing")
         target_id = target.id
+        if dialer_item_id and (responsible_id != auth.amo_user_id or target_id != auth.operator_id):
+            raise Problem(409, "dialer_responsible_changed")
         if data.protocol_version == 2 and target_id != auth.operator_id:
             raise Problem(409, "widget_upgrade_required")
     except (Rejected, Retryable) as exc:
+        if dialer_item_id and getattr(exc, "code", "") == "crm_read_http_404":
+            raise Problem(409, "crm_card_unavailable") from exc
         raise Problem(502, "crm_read_failed") from exc
     except (ValueError, TypeError, KeyError) as exc:
         raise Problem(422, "crm_phone_invalid") from exc
@@ -492,6 +508,11 @@ def create_call(data: CallCommand, auth=Depends(widget_principal), db=Depends(se
         return call_response(db, existing, auth)
     operator = db.scalar(select(Operator).where(Operator.id == target_id).with_for_update()
                          .execution_options(populate_existing=True))
+    from ats.widget_bulk import claim_item, reserved
+
+    dialer_item = claim_item(db, auth, dialer_item_id, data.session_id, target_id) if dialer_item_id else None
+    if not dialer_item and reserved(db, auth.p.tenant_id, target_id):
+        raise Problem(409, "dialer_operator_reserved")
     if db.scalar(select(WidgetCall.id).where(
         WidgetCall.tenant_id == auth.p.tenant_id, WidgetCall.operator_id == target_id,
         WidgetCall.client_request_id == data.client_request_id,
@@ -578,6 +599,10 @@ def create_call(data: CallCommand, auth=Depends(widget_principal), db=Depends(se
         "operator_id": str(operator.id), "source": "amo_widget", "connection_method": connection,
         "widget_call_id": str(call.id), "amo_responsible_user_id": responsible_id,
     }
+    if dialer_item:
+        dialer_item.call_id, dialer_item.state = call.id, "active"
+        call.crm_context = {**call.crm_context, "dialer_id": str(dialer_item.dialer_id),
+                            "dialer_item_id": str(dialer_item.id)}
     audit(db, auth.p, "widget.call_requested", call.id)
     db.commit()
     return call_response(db, call, auth)
@@ -593,6 +618,13 @@ def activate(ident: UUID, auth=Depends(widget_principal), db=Depends(session)):
 
     try:
         verify_responsible(db, call, settings_for_tenant(db, auth.p.tenant_id), AmoCRM)
+    except Problem as exc:
+        if (call.crm_context or {}).get("dialer_id"):
+            db.scalar(select(Tenant).where(Tenant.id == auth.p.tenant_id).with_for_update())
+            call = owned_call(db, auth, ident, lock=True, initiator=True)
+            fail_unstarted_call(db, call, exc.code)
+            db.commit()
+        raise
     except (Rejected, Retryable) as exc:
         raise Problem(502, "crm_read_failed") from exc
     except (ValueError, TypeError, KeyError) as exc:

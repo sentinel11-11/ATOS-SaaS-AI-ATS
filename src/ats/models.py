@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -691,4 +693,51 @@ class RecordingShare(Owned, Base):
         ForeignKeyConstraint(
             ["tenant_id", "recording_id"], ["recordings.tenant_id", "recordings.id"]
         ),
+    )
+
+
+class WidgetDialer(Owned, Base):
+    __tablename__ = "widget_dialers"
+    operator_id: Mapped[UUID]
+    amo_user_id: Mapped[int] = mapped_column(BigInteger)
+    client_request_id: Mapped[UUID]
+    browser_session_id: Mapped[UUID | None]
+    state: Mapped[str] = mapped_column(String(16), default="draft", server_default="draft")
+    reason: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id"),
+        UniqueConstraint("tenant_id", "operator_id", "client_request_id", name="uq_widget_dialer_request"),
+        ForeignKeyConstraint(["tenant_id", "operator_id"], ["operators.tenant_id", "operators.id"], ondelete="CASCADE"),
+        CheckConstraint("state IN ('draft','running','paused','completed','stopped')", name="ck_widget_dialer_state"),
+        Index("uq_widget_dialer_open", "tenant_id", "operator_id", unique=True,
+              postgresql_where=text("state IN ('draft','running','paused')")),
+    )
+
+
+class WidgetDialerItem(Owned, Base):
+    __tablename__ = "widget_dialer_items"
+    dialer_id: Mapped[UUID]
+    position: Mapped[int]
+    lead_id: Mapped[int] = mapped_column(BigInteger)
+    contact_id: Mapped[int] = mapped_column(BigInteger)
+    pipeline_id: Mapped[int] = mapped_column(BigInteger)
+    status_id: Mapped[int] = mapped_column(BigInteger)
+    lead_name: Mapped[str] = mapped_column(String(120), default="")
+    contact_name: Mapped[str] = mapped_column(String(120), default="")
+    phone: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(16), default="waiting", server_default="waiting")
+    reason: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    call_id: Mapped[UUID | None] = mapped_column(ForeignKey("widget_calls.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, server_default=func.now())
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "dialer_id"], ["widget_dialers.tenant_id", "widget_dialers.id"], ondelete="CASCADE"),
+        UniqueConstraint("dialer_id", "position", name="uq_widget_dialer_position"),
+        UniqueConstraint("dialer_id", "contact_id", name="uq_widget_dialer_contact"),
+        UniqueConstraint("dialer_id", "phone", name="uq_widget_dialer_phone"),
+        CheckConstraint("position > 0", name="ck_widget_dialer_position"),
+        CheckConstraint("state IN ('waiting','active','completed','failed','skipped','removed')", name="ck_widget_dialer_item_state"),
+        Index("ix_widget_dialer_queue", "tenant_id", "dialer_id", "position"),
+        Index("uq_widget_dialer_active", "dialer_id", unique=True, postgresql_where=text("state = 'active'")),
     )

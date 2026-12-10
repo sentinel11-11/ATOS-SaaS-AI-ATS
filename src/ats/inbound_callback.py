@@ -112,7 +112,9 @@ def reserve_route(db, tenant_id, external_id, raw_phone, destination):
         return {}
     affinity, operator = match
     expire_routes(db, tenant_id)
-    if operator.status != "free" or pending_calls(db, operator):
+    from ats.widget_bulk import reserved
+
+    if operator.status != "free" or pending_calls(db, operator) or reserved(db, tenant_id, operator.id):
         return {}
     if active_channel_units(db, tenant_id) >= tenant.max_channels:
         return {}

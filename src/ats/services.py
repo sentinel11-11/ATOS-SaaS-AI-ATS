@@ -209,6 +209,10 @@ def schedule_one(db, tenant_id):
     repo = TenantRepository(db, tenant_id)
     hour = now().astimezone(ZoneInfo(tenant.timezone)).hour
     expire_routes(db, tenant_id)
+    from ats.models import WidgetDialer
+    from ats.widget_bulk import release_offline
+
+    release_offline(db, tenant_id)
     active = active_channel_units(db, tenant_id)
     for campaign in db.scalars(
         repo.query(Campaign)
@@ -315,6 +319,10 @@ def schedule_one(db, tenant_id):
             operator_query = repo.query(Operator).join(
                 User, (User.id == Operator.user_id) & (User.tenant_id == Operator.tenant_id)
             ).where(Operator.status.in_(["free", "busy"] if shared_browser else ["free"]), User.active, User.role == "operator")
+            if not widget_call or not (widget_call.crm_context or {}).get("dialer_id"):
+                operator_query = operator_query.where(Operator.id.not_in(select(WidgetDialer.operator_id).where(
+                    WidgetDialer.tenant_id == tenant_id, WidgetDialer.state == "running",
+                )))
             requested_operator_id = (campaign.schedule or {}).get("operator_id")
             if requested_operator_id:
                 operator_query = operator_query.where(Operator.id == requested_operator_id)

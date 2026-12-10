@@ -44,6 +44,7 @@ from ats.models import (
 from ats.repositories import TenantRepository
 from ats.security import admin, authenticate, digest, principal
 from ats.services import create_campaign, finish_attempt, ingest, validate_route
+from ats.widget_bulk import router as widget_dialer_router
 from ats.workspace_api import router as workspace_router
 
 log = logging.getLogger("ats.api")
@@ -56,7 +57,7 @@ app.add_middleware(
     allow_origins=[],
     allow_origin_regex=r"^https://[a-z0-9][a-z0-9-]{0,62}\.amocrm\.ru$",
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-Auth-Token"],
 )
 
@@ -763,6 +764,7 @@ app.include_router(recording_links_router)
 app.include_router(amo_public_router)
 app.include_router(amo_router)
 app.include_router(widget_router)
+app.include_router(widget_dialer_router)
 app.include_router(widget_assets_router)
 
 web = Path(__file__).resolve().parents[2] / "frontend" / "dist"

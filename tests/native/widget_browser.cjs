@@ -87,7 +87,17 @@ server.on('upgrade',(req,socket,head)=>{
     await page.locator('.rats-name').filter({hasText:'Native customer'}).waitFor();
     await page.locator('.rats-mode-browser').click();
     await page.waitForFunction(()=>document.querySelector('.rats-agent-status')?.textContent.includes('зарегистрирован'),null,{timeout:15000});
-    await page.locator('.rats-start').click();
+    if(cfg.bulk){
+      await page.locator('.rats-agent-toggle').click();
+      await page.locator('.rats-agent-dialer').click();
+      await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===1);
+      await page.locator('.rats-dialer-load').click();
+      await page.locator('.rats-dialer-candidate').first().waitFor();
+      await page.locator('.rats-dialer-all').click();
+      await page.locator('.rats-dialer-add').click();
+      await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-waiting').length===2);
+      await page.locator('.rats-dialer-start').click();
+    }else await page.locator('.rats-start').click();
     if(recipient){
       await recipient.locator('.rats-agent-answer:visible').waitFor();
       const before=await page.evaluate(()=>({peers:peers.length,mic:micRequests}));
@@ -158,8 +168,19 @@ server.on('upgrade',(req,socket,head)=>{
       await recipient.locator('.rats-agent-hangup').click();
       await recipient.waitForFunction(()=>!document.querySelector('.rats-agent-hangup')||document.querySelector('.rats-agent-hangup').hidden,null,{timeout:10000});
     }else{
-      await page.locator('.rats-hangup').click();
-      await page.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Завершён',null,{timeout:10000});
+      await page.locator(cfg.bulk?'.rats-agent-current-hangup':'.rats-hangup').click();
+      if(!cfg.bulk)await page.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Завершён',null,{timeout:10000});
+    }
+    if(cfg.bulk){
+      await page.waitForFunction(()=>peers.length===2&&peers[1].connectionState==='connected'&&document.querySelector('.rats-call-state').textContent==='Разговор',null,{timeout:25000});
+      if(await page.evaluate(()=>peers.filter(pc=>pc.connectionState==='connected').length)!==1)throw Error('Bulk queue opened parallel calls');
+      await page.waitForTimeout(1200);
+      const second=await page.evaluate(async()=>Array.from((await peers[1].getStats()).values()).filter(stat=>['inbound-rtp','outbound-rtp'].includes(stat.type)));
+      if(!second.some(s=>s.packetsReceived>5)||!second.some(s=>s.packetsSent>5))throw Error('Second sequential call has no bidirectional media');
+      await page.locator('.rats-agent-current-hangup').click();
+      await page.waitForFunction(()=>document.querySelector('.rats-dialer-progress')?.textContent.includes('Обзвон завершён'),null,{timeout:10000});
+      if(await page.locator('.rats-dialer-completed').count()!==2)throw Error('Completed calls were classified incorrectly');
+      console.log('PASS: two sequential calls through shipped queue, signed API, workers and real bidirectional WebRTC/SRTP');
     }
     if(parallel){
       const state=await parallel.evaluate(async({port,token})=>(await fetch('https://localhost:'+port+'/api/v1/amo/widget/v2/me',{headers:{'X-Auth-Token':token}})).json(),{port,token});

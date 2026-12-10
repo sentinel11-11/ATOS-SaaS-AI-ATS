@@ -28,7 +28,11 @@ if [[ "$active_attempts" != 0 ]]; then
   exit 1
 fi
 systemctl stop "${units[@]}"
+webrtc_sync_existing=0
+webrtc_sync_was_active=0
+[[ -f /etc/systemd/system/ats-beta-webrtc-sync.timer ]] && webrtc_sync_existing=1
 if systemctl is-active --quiet ats-beta-webrtc-sync.timer; then
+  webrtc_sync_was_active=1
   systemctl stop ats-beta-webrtc-sync.timer ats-beta-webrtc-sync.service
 fi
 backup_dir="/var/lib/ats-beta/backups/$(date -u +%Y%m%dT%H%M%SZ)"
@@ -59,7 +63,9 @@ systemctl daemon-reload
 systemctl start "${units[@]}"
 curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:9130/health/ready
 trap - ERR
-if ! .venv/bin/python scripts/install-widget-webrtc.py --install-auto-sync; then
+if [[ "$webrtc_sync_existing" == 1 && "$webrtc_sync_was_active" == 0 ]]; then
+  printf '\nExisting browser provisioning timer remains stopped.\n'
+elif ! .venv/bin/python scripts/install-widget-webrtc.py --install-auto-sync; then
   printf '\nBeta application updated; API and workers are running. Automatic browser provisioning is not ready.\nInspect journalctl -u ats-beta-webrtc-sync.service, then retry:\n/opt/ats-beta/.venv/bin/python /opt/ats-beta/scripts/install-widget-webrtc.py --install-auto-sync\nDatabase backup: %s/ats_beta.dump\n' "$backup_dir" >&2
   exit 1
 fi

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useLiveUpdates } from './useLiveUpdates';
-import { api, getToken, getUser, invalidateApiCache, setSession } from './api';
+import { api, getToken, getUser, setSession } from './api';
 import { useSSE } from './useSSE';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
@@ -29,7 +29,6 @@ export default function App() {
   const [opStatus, setOpStatus] = useState('free');
   const [activeCallIds, setActiveCallIds] = useState(() => new Set());
   const [refreshKey, setRefreshKey] = useState(0);
-  const [settingsRefreshKey, setSettingsRefreshKey] = useState(0);
   const [restoring, setRestoring] = useState(true);
 
   // Never carry an administrator-only page into an operator session. This can
@@ -158,13 +157,6 @@ export default function App() {
     }
   }, [addToast]);
 
-  const handleRefresh = () => {
-    invalidateApiCache();
-    setRefreshKey((previous) => previous + 1);
-    setSettingsRefreshKey((previous) => previous + 1);
-    addToast('Данные обновлены', 'ok');
-  };
-
   const handleLogout = async () => {
     const result = await api('/auth/logout', { method: 'POST', body: {} });
     if (!result?.ok) {
@@ -212,7 +204,7 @@ export default function App() {
       case 'reports':
         return <Reports addToast={addToast} refreshKey={refreshKey} />;
       case 'settings':
-        return <Settings addToast={addToast} refreshKey={settingsRefreshKey} />;
+        return <Settings addToast={addToast} />;
       case 'admin-logs':
         return <AdminLogs addToast={addToast} refreshKey={refreshKey} />;
       default:
@@ -234,7 +226,6 @@ export default function App() {
           user={user}
           opStatus={opStatus}
           onStatusChange={handleOperatorStatus}
-          onRefresh={handleRefresh}
           activeCallsCount={activeCallIds.size}
         />
 

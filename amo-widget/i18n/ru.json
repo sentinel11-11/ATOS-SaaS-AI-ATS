@@ -1,14 +1,22 @@
 {
   "widget": {
     "name": "RATS — телефония amoCRM",
-    "description": "Телефония через RATS, Asterisk и Мультиком: звонок в браузере или на привязанный телефон менеджера.",
-    "short_description": "Звонки через браузер и телефон сотрудника",
-    "support": {"link": "https://axiomats.ru", "email": "support@axiomats.ru"},
+    "description": "Телефония через RATS, Asterisk и Мультиком: звонок в браузере или на телефон менеджера, последовательный обзвон своих сделок из разных воронок.",
+    "short_description": "Звонки и последовательный обзвон сделок",
+    "support": {
+      "link": "https://axiomats.ru",
+      "email": "support@axiomats.ru"
+    },
     "call_action": "Позвонить через RATS"
   },
   "settings": {
     "ratsUrl": "HTTPS-адрес сервера RATS (без завершающего /)"
   },
-  "buttons": {"call": "Позвонить через RATS"},
-  "messages": {"loading": "Подключение к RATS…", "error": "Звонок не запущен"}
+  "buttons": {
+    "call": "Позвонить через RATS"
+  },
+  "messages": {
+    "loading": "Подключение к RATS…",
+    "error": "Звонок не запущен"
+  }
 }

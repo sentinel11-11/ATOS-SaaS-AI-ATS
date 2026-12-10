@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ats.config import settings
 from ats.models import RetentionPolicy, RuntimeLog, StorageDeletion
 
-SCHEMA_REVISION = "0019"
+SCHEMA_REVISION = "0020"
 
 
 @lru_cache

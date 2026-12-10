@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Lock, User, ArrowRight } from 'lucide-react';
 import { api, setSession } from '../api';
 
@@ -7,21 +7,15 @@ export default function AuthGate({ onLoginSuccess }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const initialWorkspace = new URLSearchParams(window.location.search).get('workspace') || '';
-  const [tenantId, setTenantId] = useState(initialWorkspace);
-  const [needsWorkspace, setNeedsWorkspace] = useState(false);
-  const workspaceRef = useRef(null);
-
   const handleSubmit = async (e) => {
     e.preventDefault();
     const normalizedLogin = login.trim();
-    const normalizedTenant = tenantId.trim();
     if (!normalizedLogin || !password) return setError('Заполните логин и пароль');
     setError('');
     setLoading(true);
 
     const res = await api('/auth/login', {
-      body: { login: normalizedLogin, password, ...(normalizedTenant ? { tenant_id: normalizedTenant } : {}) },
+      body: { login: normalizedLogin, password },
     });
 
     setLoading(false);
@@ -31,9 +25,7 @@ export default function AuthGate({ onLoginSuccess }) {
       if (onLoginSuccess) onLoginSuccess(user);
     } else {
       if (res?.error === 'tenant_required' || res?.error === 'workspace_required') {
-        setNeedsWorkspace(true);
-        setError('Для этого аккаунта укажите ID рабочего пространства');
-        workspaceRef.current?.focus();
+        setError('Рабочее пространство не настроено. Обратитесь к администратору.');
         return;
       }
       setError(
@@ -50,22 +42,6 @@ export default function AuthGate({ onLoginSuccess }) {
         <h1 className="text-xl font-bold text-white mb-6">Добро пожаловать</h1>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div>
-            <label className="text-xs font-semibold text-muted block mb-1.5" htmlFor="workspace-id">ID пространства</label>
-            <input
-              ref={workspaceRef}
-              id="workspace-id"
-              name="tenant_id"
-              type="text"
-              value={tenantId}
-              onChange={(event) => {
-                setTenantId(event.target.value);
-                setNeedsWorkspace(false);
-              }}
-              placeholder="Например, 7f4c..."
-              className={`w-full bg-[#0a1628] border rounded-xl px-4 py-2.5 text-sm outline-none focus:border-acc focus:ring-2 focus:ring-acc/20 text-white transition-all ${needsWorkspace ? 'border-bad' : 'border-line2'}`}
-            />
-          </div>
           <div>
             <label htmlFor="login" className="text-xs font-semibold text-muted block mb-1.5">Логин</label>
             <div className="relative">
