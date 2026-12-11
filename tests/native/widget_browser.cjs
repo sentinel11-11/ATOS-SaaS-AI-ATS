@@ -4,8 +4,12 @@ const https = require('https');
 const http = require('http');
 const net = require('net');
 const path = require('path');
+const crypto = require('crypto');
 const {chromium} = require('playwright');
 const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const expiredTurn = {username:'1:fixture-expired-session'};
+expiredTurn.credential = crypto.createHmac('sha1','fixture-turn-secret-for-native-only')
+  .update(expiredTurn.username).digest('base64');
 const server = https.createServer({key:fs.readFileSync(path.join(cfg.folder,'key.pem')),cert:fs.readFileSync(path.join(cfg.folder,'cert.pem'))},(req,res)=>{
   const upstream = http.request({host:'127.0.0.1',port:cfg.apiPort,path:req.url,method:req.method,headers:req.headers},answer=>{
     res.writeHead(answer.statusCode,answer.headers);answer.pipe(res);
@@ -40,12 +44,21 @@ server.on('upgrade',(req,socket,head)=>{
       return route.fulfill({contentType:'text/html',body:'<!doctype html><html><body><main></main></body></html>'});
     });
     await page.goto('https://omkr.amocrm.ru/'+(receiver?'contacts/list':'leads/detail/101'));
-    await page.evaluate(({port,token,receiver})=>{
+    await page.evaluate(({port,token,receiver,staleTurn,expiredTurn})=>{
+      window.iceConfigReads=0;window.initialTurnExpired=false;
       function request(options,signed){
         const headers=Object.assign({},options.headers||{});if(signed)headers['X-Auth-Token']=token;
         if(options.contentType)headers['Content-Type']=options.contentType;
         const p=fetch(options.url,{method:options.type||'GET',headers,body:options.data}).then(async response=>{
-          const json=await response.json();if(!response.ok)throw{status:response.status,responseJSON:json};return json;
+          const json=await response.json();if(!response.ok)throw{status:response.status,responseJSON:json};
+          if(options.url.includes('/webrtc/config')){
+            window.iceConfigReads++;
+            if(staleTurn&&window.iceConfigReads===1){
+              json.ice_servers=json.ice_servers.map(server=>({...server,...expiredTurn}));
+              window.initialTurnExpired=true;
+            }
+          }
+          return json;
         });
         const deferred={done(fn){p.then(fn,()=>{});return deferred;},fail(fn){p.catch(fn);return deferred;}};return deferred;
       }
@@ -72,7 +85,7 @@ server.on('upgrade',(req,socket,head)=>{
           return node;
         }
       };
-    },{port,token,receiver});
+    },{port,token,receiver,staleTurn:cfg.staleTurn,expiredTurn});
     await page.addScriptTag({content:fs.readFileSync(path.join(cfg.root,'amo-widget/script.js'),'utf8')});
     await page.addStyleTag({content:fs.readFileSync(path.join(cfg.root,'amo-widget/style.css'),'utf8')});
     await page.addStyleTag({content:'main{width:280px;margin-left:auto}body{background:#102432}'});
@@ -115,6 +128,12 @@ server.on('upgrade',(req,socket,head)=>{
       if(received)throw Error('Browser ringback must be local, without server-generated RTP before answer');
     }
     await page.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Разговор',null,{timeout:25000});
+    if(cfg.staleTurn){
+      const state=await page.evaluate(()=>({reads:window.iceConfigReads,expired:window.initialTurnExpired,
+        usernames:peers.flatMap(pc=>pc.getConfiguration().iceServers.map(server=>server.username))}));
+      if(!state.expired||state.reads<2||state.usernames.includes(expiredTurn.username))
+        throw Error('A registered browser must refresh expired TURN credentials before answering');
+    }
     if(parallel){
       await parallel.locator('.rats-start').click();
       await parallel.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Разговор',null,{timeout:25000});

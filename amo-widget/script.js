@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.6.2';
+    var VERSION = '5.6.3';
     var ROOT = 'rats-widget-root';
     var alive = false;
     var wired = false;
@@ -253,7 +253,7 @@ define(['jquery'], function ($) {
           crossDomain: true, xhrFields: {withCredentials: false},
           headers: {'Accept': 'application/json'}
         };
-        if (path.indexOf('/dialer')===0) options.cache=false;
+        if (path.indexOf('/dialer')===0 || path.indexOf('/webrtc/config')===0) options.cache=false;
         if (data !== undefined) {
           options.contentType = 'application/json';
           options.data = JSON.stringify(data);
@@ -606,7 +606,10 @@ define(['jquery'], function ($) {
             sessionAttach(e.session,true);
             agentStatus='Входящий звонок — '+(res.context.contact_name||'Клиент');drawAgent();
             if(autoAnswer)answer();
-          }).catch(function(){if(sipSession===e.session)sipSession=null;try{e.session.terminate();}catch(ignore){}});
+          }).catch(function(error){
+            if(sipSession===e.session){sipSession=null;agentStatus=serverError(error);drawAgent();}
+            try{e.session.terminate();}catch(ignore){}
+          });
         });
         try{sipUA.start();}catch(startError){registerReject(startError);}
         if(!sipRegistered){agentStatus='Подключаем браузерный SIP-телефон';drawAgent();}
@@ -617,6 +620,17 @@ define(['jquery'], function ($) {
         .finally(function(){if(epoch===connectionEpoch)connectingPromise=null;});
       return connectingPromise;
     }
+    function freshIceServers() {
+      var epoch=connectionEpoch,sessionId=agentId;
+      return api('/webrtc/config?session_id='+encodeURIComponent(sessionId),'GET').then(function(cfg){
+        if(!alive||epoch!==connectionEpoch||sessionId!==agentId)throw{code:'agent_session_lost'};
+        if(!cfg||cfg.ready!==true)throw{code:'browser_endpoint_not_ready'};
+        // SIP registration can outlive TURN REST credentials. Only the new peer
+        // needs fresh ICE servers; keep the registered UA and any other calls.
+        cfg.sip_password=null;
+        return Array.isArray(cfg.ice_servers)?cfg.ice_servers:[];
+      });
+    }
     function answer() {
       if(!sipSession||!sipIncoming)return;
       var session=sipSession;sipIncoming=false;incomingAutoAnswer=false;drawAgent();
@@ -624,8 +638,18 @@ define(['jquery'], function ($) {
       media.then(function(stream){
         if(sipSession!==session){stream.getTracks().forEach(function(t){t.stop();});return;}
         localStream=stream;
-        session.answer({mediaStream:stream,mediaConstraints:{audio:true,video:false},pcConfig:{iceServers:(webrtc&&webrtc.ice_servers)||[]}});
-      }).catch(function(){if(sipSession!==session)return;agentStatus='Разрешите доступ к микрофону';sipIncoming=true;drawAgent();});
+        return freshIceServers().then(function(servers){
+          if(sipSession!==session)return;
+          session.answer({mediaStream:stream,mediaConstraints:{audio:true,video:false},pcConfig:{iceServers:servers}});
+        });
+      }).catch(function(error){
+        if(sipSession!==session)return;
+        if(localStream){localStream.getTracks().forEach(function(t){t.stop();});localStream=null;}
+        var microphone=error&&['NotAllowedError','NotFoundError','NotReadableError'].indexOf(error.name)>=0;
+        agentStatus=microphone?'Разрешите доступ к микрофону и проверьте устройство':
+          error&&(error.code||error.status)?serverError(error):'Не удалось подключить звук браузерного телефона';
+        sipIncoming=true;incomingAutoAnswer=false;drawAgent();
+      });
     }
     function heartbeat(){
       if(!alive||!agentLease||heartbeatInFlight)return;
@@ -994,11 +1018,18 @@ define(['jquery'], function ($) {
       catch(e){return setError(serverError(e));}
       busy=true;errorMessage='';setStatus('Запрашиваем звонок через Мультиком…');
       var isSelf=requestSelf;
-      var media=Promise.resolve().then(function(){return mode==='browser'&&isSelf?navigator.mediaDevices.getUserMedia({audio:true,video:false}):null;});
+      var media=Promise.resolve().then(function(){
+        if(mode!=='browser'||!isSelf)return null;
+        return sipConnect().then(function(){
+          if(!requestDispatched)body.session_id=agentId;
+          return navigator.mediaDevices.getUserMedia({audio:true,video:false});
+        });
+      });
       media.then(function(stream){localStream=stream;mediaReadySent=false;requestDispatched=true;return api('/calls','POST',Object.assign({},body,{client_request_id:requestId}));})
         .then(launchPreparedCall).catch(function(e){
-          if(e.name==='NotAllowedError'||e.name==='NotFoundError'){if(!requestDispatched){requestId=null;requestBody=null;}setError('Разрешите микрофон в браузере и проверьте выбранное устройство');}
+          if(e.name==='NotAllowedError'||e.name==='NotFoundError'||e.name==='NotReadableError')setError('Разрешите микрофон в браузере и проверьте выбранное устройство');
           else setError(serverError(e));
+          if(!requestDispatched){requestId=null;requestBody=null;}
           if(!callId&&requestDispatched&&(!e.status||e.status>=500))requestAmbiguous=true;
           if(e.status && e.status<500 && !callId&&!requestAmbiguous){requestId=null;requestBody=null;}
           if(!callId && localStream){localStream.getTracks().forEach(function(t){t.stop();});localStream=null;}

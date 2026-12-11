@@ -55,6 +55,7 @@ def widget(widget_base, factory, request, monkeypatch):
     widget["ringback"] = request.param == "ringback"
     widget["bulk"] = request.param == "bulk"
     widget["incoming"] = request.param == "incoming"
+    widget["stale_turn"] = request.param == "stale_turn"
     widget["recipient_id"] = widget["operator_id"]
     widget["recipient_amo_id"] = 7654321
     if request.param is True:
@@ -168,8 +169,8 @@ def test_native_unregistered_browser_fails_before_any_originate(factory, widget,
 
 
 @pytest.mark.parametrize("native_asterisk", ["browser"], indirect=True)
-@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming"], indirect=True,
-                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return"])
+@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn"], indirect=True,
+                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn"])
 def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_asterisk, turn_server, tmp_path, monkeypatch):
     from ats.api import app
 
@@ -207,6 +208,7 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                                        "ringback": widget["ringback"],
                                        "bulk": widget["bulk"],
                                        "incoming": widget["incoming"],
+                                       "staleTurn": widget["stale_turn"],
                                        "serverRingbackReference": bool(os.environ.get("ATS_NATIVE_CALLBACK_DIALPLAN"))}))
     # The Node process opens a TLS proxy and reports its port before launching Chromium.
     output = (tmp_path / "browser.log").open("w")

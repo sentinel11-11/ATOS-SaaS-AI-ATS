@@ -21,7 +21,7 @@ const root = path.resolve(__dirname, '../..');
       '<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Проверка телефона RATS</title></head><body><main><h1>Сделки</h1><p>Проверочный список сделок. Карточка клиента закрыта.</p></main></body></html>'}));
     await page.goto('https://omkr.amocrm.ru/leads/pipeline/');
     await page.evaluate(() => {
-      const fixture=window.fixture={state:'ringing_operator',events:{},uaCount:0,uaStops:0,micRequests:0,soundStarts:0,soundStops:0,pageHides:0,sequence:0};
+      const fixture=window.fixture={state:'ringing_operator',events:{},uaCount:0,uaStops:0,micRequests:0,micStops:0,configReads:0,soundStarts:0,soundStops:0,pageHides:0,sequence:0,callRequests:[]};
       window.addEventListener('pagehide',()=>fixture.pageHides++);
       const NativeAudio=window.AudioContext;
       window.AudioContext=class extends NativeAudio {
@@ -35,20 +35,35 @@ const root = path.resolve(__dirname, '../..');
       class UA {
         constructor(){this.events={};fixture.ua=this;fixture.uaCount++;}
         on(name,fn){this.events[name]=fn;}
-        start(){this.events.registered();}
+        start(){if(fixture.delayRegistration)fixture.resumeRegistration=()=>this.events.registered();else this.events.registered();}
         stop(){fixture.uaStops++;}
       }
       window.RATSJsSIP={UA,WebSocketInterface:class{}};
       Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
-        fixture.micRequests++;return {active:true,getTracks:()=>[]};
+        fixture.micRequests++;return {active:true,getTracks:()=>[{stop(){fixture.micStops++;}}]};
       }}});
       const response=()=>({call_id:'incoming-'+fixture.sequence,state:fixture.state,operator_call_token:'a'.repeat(48),
         context:{contact_id:123,contact_name:'Проверочный клиент',phone:'+79990000101'}});
+      const manual=()=>({...response(),call_id:'manual',mode:'browser',is_participant:true});
       function request(options){
         const promise=Promise.resolve().then(()=>{
-          const url=new URL(options.url);
+          const url=new URL(options.url,location.origin);
+          const body=JSON.parse(options.data||'{}');
+          if(url.pathname==='/api/v4/leads/101')return {id:101,_embedded:{contacts:[{id:123}]}};
+          if(url.pathname==='/api/v4/contacts/123')return {id:123,name:'Проверочный клиент',custom_fields_values:[{field_code:'PHONE',values:[{value:'+79990000101'}]}]};
+          if(url.pathname.endsWith('/context'))return {responsible:{operator_id:'operator',operator_name:'Оператор',status:'free',browser_online:true,browser_can_call:true}};
+          if(url.pathname.endsWith('/agent/lease')){fixture.leasedSession=body.session_id;return {ok:true};}
+          if(url.pathname.endsWith('/calls')&&options.type==='POST'){fixture.callRequests.push(body);fixture.state='queued';return manual();}
+          if(/\/calls\/manual(?:\/start)?$/.test(url.pathname))return manual();
           if(url.pathname.endsWith('/me'))return {operator_id:'operator',status:'free',browser_available:true};
-          if(url.pathname.endsWith('/webrtc/config'))return {ready:true,wss_url:'wss://ats.example.invalid/ws',sip_uri:'sip:manager@ats.example.invalid',sip_password:'fixture'};
+          if(url.pathname.endsWith('/webrtc/config')){
+            fixture.configReads++;fixture.configCache=options.cache;
+            if(fixture.failConfig)throw {status:503,responseJSON:{error:'connection_failed'}};
+            const config={ready:true,wss_url:'wss://ats.example.invalid/ws',sip_uri:'sip:manager@ats.example.invalid',sip_password:'fixture',
+              ice_servers:[{urls:'turn:relay.example.invalid',username:'fresh-'+fixture.configReads,credential:'fixture'}]};
+            return fixture.holdConfig?new Promise(resolve=>{fixture.resolveConfig=()=>resolve(config);}):config;
+          }
+          if(url.pathname.endsWith('/agent/invite')&&fixture.failInvite)throw {status:409,responseJSON:{error:'browser_call_mismatch'}};
           if(url.pathname.endsWith('/hangup'))fixture.state='failed';
           if(url.pathname.endsWith('/agent/invite')||/\/calls\/incoming-\d+$/.test(url.pathname))return response();
           return {ok:true};
@@ -59,8 +74,9 @@ const root = path.resolve(__dirname, '../..');
       window.define=(_deps,factory)=>{window.Widget=factory({ajax:request});};
       fixture.install=()=>{
         const widget=new window.Widget();
-        widget.system=()=>({area:'dashboard',subdomain:'omkr'});
+        widget.system=()=>({area:fixture.card?'lcard':'dashboard',subdomain:'omkr'});
         widget.get_settings=()=>({ratsUrl:'https://ats.example.invalid'});
+        widget.render_template=data=>{document.querySelector('main').innerHTML=data.render;};
         widget.$authorizedAjax=request;widget.add_action=()=>{};
         widget.callbacks.render();widget.callbacks.init();window.widget=widget;
       };
@@ -69,7 +85,7 @@ const root = path.resolve(__dirname, '../..');
         fixture.pcEvents={};
         const session={connection:{connectionState:'new',addEventListener:(name,fn)=>{fixture.pcEvents[name]=fn;}},
           on:(name,fn)=>{(fixture.events[name]??=[]).push(fn);},
-          answer(){fixture.state='connected';fixture.events.confirmed?.forEach(fn=>fn());},
+          answer(options){this.answerCount=(this.answerCount||0)+1;fixture.answerOptions=options;fixture.state='connected';fixture.events.confirmed?.forEach(fn=>fn());},
           terminate(){fixture.state='ended';fixture.events.ended?.forEach(fn=>fn());}};
         fixture.session=session;
         fixture.ua.events.newRTCSession({originator:'remote',session,request:{getHeader:()=> 'a'.repeat(48)}});
@@ -122,6 +138,9 @@ const root = path.resolve(__dirname, '../..');
     await page.locator('.rats-agent-answer').click();
     await page.waitForFunction(()=>fixture.state==='connected');
     assert.equal(await page.evaluate(()=>fixture.micRequests),1);
+    assert.equal(await page.evaluate(()=>fixture.configReads),2);
+    assert.equal(await page.evaluate(()=>fixture.configCache),false);
+    assert.equal(await page.evaluate(()=>fixture.answerOptions.pcConfig.iceServers[0].username),'fresh-2');
     const stopped=await page.evaluate(()=>fixture.soundStarts);
     await page.waitForTimeout(3000);
     assert.equal(await page.evaluate(()=>fixture.soundStarts),stopped);
@@ -160,13 +179,70 @@ const root = path.resolve(__dirname, '../..');
     await page.waitForFunction(()=>document.querySelector('.rats-agent-hangup').hidden);
     await page.evaluate(()=>{fixture.voice.source.stop();fixture.voice.audio.close();});
     await page.locator('.rats-agent-toggle').click();
+    // A failed refresh must release the microphone, explain the error and allow
+    // an explicit answer retry on the same incoming call without restarting SIP.
+    await page.evaluate(()=>{fixture.failConfig=true;fixture.invite();});
+    await page.locator('.rats-agent-answer:visible').click();
+    await page.waitForFunction(()=>document.querySelector('.rats-agent-status').textContent.includes('Сервер ATOS недоступен'));
+    assert.equal(await page.locator('.rats-agent-answer').isVisible(),true);
+    assert.equal(await page.evaluate(()=>fixture.session.answerCount||0),0);
+    assert.equal(await page.evaluate(()=>fixture.micStops),2);
+    await page.evaluate(()=>fixture.failConfig=false);
+    await page.locator('.rats-agent-answer').click();
+    await page.waitForFunction(()=>fixture.state==='connected');
+    assert.equal(await page.evaluate(()=>fixture.answerOptions.pcConfig.iceServers[0].username),'fresh-4');
+    assert.equal(await page.evaluate(()=>fixture.uaCount),1);
+    assert.equal(await page.evaluate(()=>fixture.uaStops),0);
+    await page.locator('.rats-agent-hangup').click();
+    await page.waitForFunction(()=>document.querySelector('.rats-agent-hangup').hidden);
+    // Hanging up while a configuration request is in flight must not answer
+    // the cancelled call when that response finally arrives.
+    await page.evaluate(()=>{fixture.holdConfig=true;fixture.invite();});
+    await page.locator('.rats-agent-answer:visible').click();
+    await page.waitForFunction(()=>typeof fixture.resolveConfig==='function');
+    await page.locator('.rats-agent-hangup').click();
+    await page.waitForFunction(()=>document.querySelector('.rats-agent-hangup').hidden);
+    await page.evaluate(()=>{fixture.resolveConfig();fixture.holdConfig=false;});
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(()=>fixture.session.answerCount||0),0);
+    assert.equal(await page.evaluate(()=>fixture.micStops),4);
+    // An invite rejected by the signed API must be visible to the operator.
+    await page.evaluate(()=>{fixture.failInvite=true;fixture.invite();});
+    await page.waitForFunction(()=>document.querySelector('.rats-agent-status').textContent==='Вызов не относится к этому браузеру');
+    assert.equal(await page.evaluate(()=>fixture.session.answerCount||0),0);
+    await page.evaluate(()=>fixture.failInvite=false);
     await page.evaluate(()=>fixture.invite());
     await page.locator('.rats-agent-answer:visible').waitFor();
     assert.equal(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded'),'true');
     await page.locator('.rats-agent-hangup').click();
     await page.waitForFunction(()=>document.querySelector('.rats-agent-hangup').hidden);
+    // A card can still report an online manager just after local SIP disconnects.
+    // Wait for this browser to register before creating the outgoing attempt.
+    await page.evaluate(()=>{
+      fixture.card=true;history.pushState({},'','/leads/detail/101');widget.callbacks.render();widget.callbacks.init();
+    });
+    await page.locator('.rats-start:enabled').waitFor();
+    const micBefore=await page.evaluate(()=>fixture.micRequests);
+    await page.evaluate(()=>{fixture.ua.events.unregistered();fixture.delayRegistration=true;});
+    await page.locator('.rats-start').click();
+    await page.waitForFunction(()=>typeof fixture.resumeRegistration==='function');
+    assert.equal(await page.evaluate(()=>fixture.callRequests.length),0);
+    assert.equal(await page.evaluate(()=>fixture.micRequests),micBefore);
+    await page.evaluate(()=>fixture.ua.events.registrationFailed());
+    await page.locator('.rats-start:enabled').waitFor();
+    assert.equal(await page.locator('.rats-retry').isVisible(),false,'A SIP preflight failure has not dispatched a call');
+    await page.evaluate(()=>fixture.resumeRegistration=null);
+    await page.locator('.rats-start').click();
+    await page.waitForFunction(()=>typeof fixture.resumeRegistration==='function');
+    assert.equal(await page.evaluate(()=>fixture.callRequests.length),0);
+    await page.evaluate(()=>{fixture.delayRegistration=false;fixture.resumeRegistration();});
+    await page.waitForFunction(()=>fixture.callRequests.length===1);
+    assert.equal(await page.evaluate(()=>fixture.callRequests[0].session_id===fixture.leasedSession),true);
+    assert.equal(await page.evaluate(()=>fixture.micRequests),micBefore+1);
+    await page.locator('.rats-hangup:enabled').click();
+    await page.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Ошибка');
     assert.deepEqual(errors,[]);
-    console.log('PASS: pipeline startup, collapse/expand, incoming auto-open, real Web Audio, blocked playback recovery, SPA navigation, safe card link, answer/decline and repeated calls');
+    console.log('PASS: incoming/navigation/audio, fresh TURN per answer, failed refresh/retry, cancellation during refresh, visible invite rejection, outgoing SIP preflight/retry');
     console.log('Screenshot:',screenshot);
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
