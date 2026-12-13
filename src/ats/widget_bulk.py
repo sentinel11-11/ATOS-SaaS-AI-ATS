@@ -1,6 +1,8 @@
 """Ordered browser dialer queues owned by the signed-in amoCRM manager."""
 
 from contextlib import contextmanager
+from datetime import timedelta
+from math import ceil
 from typing import Literal
 from uuid import UUID
 
@@ -35,6 +37,7 @@ class Command(BaseModel):
 
 class NewDialer(Command):
     client_request_id: UUID
+    delay_seconds: int = Field(default=0, ge=0, le=3600, strict=True)
 
 
 class Selection(Command):
@@ -48,8 +51,9 @@ class AddItems(Command):
 
 
 class Control(Command):
-    action: Literal["start", "pause", "stop"]
+    action: Literal["start", "pause", "stop", "configure"]
     session_id: UUID | None = None
+    delay_seconds: int | None = Field(default=None, ge=0, le=3600, strict=True)
 
 
 class Next(Command):
@@ -102,6 +106,7 @@ def reconcile(db, batch):
         call = db.get(WidgetCall, item.call_id) if item.call_id else None
         if call is None:
             item.state, item.reason = "failed", "call_history_unavailable"
+            batch.last_call_ended_at = now()
             continue
         state = projection(db, call)
         if state["state"] in {"ended", "failed"}:
@@ -110,11 +115,18 @@ def reconcile(db, batch):
                 fail_unstarted_call(db, call, state["reason"] or "cancelled_by_user")
             item.state = "completed" if attempt and attempt.status == "completed" else "failed"
             item.reason = "" if item.state == "completed" else state["reason"]
+            batch.last_call_ended_at = attempt.ended_at if attempt and attempt.ended_at else now()
         elif state["state"] == "reconciliation_required":
             batch.state, batch.reason = "paused", "reconciliation_required"
     if batch.state == "running" and not any(row.state in {"waiting", "active"} for row in rows):
         batch.state, batch.reason = "completed", ""
     return rows
+
+
+def next_call_at(batch):
+    if batch.delay_seconds and batch.last_call_ended_at:
+        return batch.last_call_ended_at + timedelta(seconds=batch.delay_seconds)
+    return None
 
 
 def view(db, auth, batch):
@@ -125,10 +137,14 @@ def view(db, auth, batch):
     rows = members(db, batch)
     current = next((row for row in rows if row.state == "active"), None)
     call = db.get(WidgetCall, current.call_id) if current and current.call_id else None
+    due = next_call_at(batch) if batch.state == "running" and not current and any(row.state == "waiting" for row in rows) else None
     return {"ok": True, "batch": {
         "id": str(batch.id), "state": batch.state, "reason": batch.reason,
         "operator_id": str(batch.operator_id), "amo_user_id": batch.amo_user_id,
         "session_id": str(batch.browser_session_id) if batch.browser_session_id else None,
+        "delay_seconds": batch.delay_seconds,
+        "next_call_at": due.isoformat() if due else None,
+        "wait_seconds": max(0, ceil((due - now()).total_seconds())) if due else 0,
         "items": [{"id": str(row.id), "position": row.position, "lead_id": row.lead_id,
                    "contact_id": row.contact_id, "pipeline_id": row.pipeline_id, "status_id": row.status_id,
                    "lead_name": row.lead_name, "contact_name": row.contact_name, "phone": row.phone,
@@ -274,7 +290,8 @@ def create(data: NewDialer, auth=Depends(widget_principal), db=Depends(session))
     ))
     if batch is None:
         batch = WidgetDialer(tenant_id=auth.p.tenant_id, operator_id=auth.operator_id,
-                             amo_user_id=auth.amo_user_id, client_request_id=data.client_request_id)
+                             amo_user_id=auth.amo_user_id, client_request_id=data.client_request_id,
+                             delay_seconds=data.delay_seconds)
         db.add(batch)
         db.flush()
         audit(db, auth.p, "widget.dialer_created", batch.id)
@@ -390,6 +407,11 @@ def control(ident: UUID, data: Control, auth=Depends(widget_principal), db=Depen
         if not any(row.state in {"waiting", "active"} for row in rows):
             raise Problem(409, "dialer_empty")
         batch.state, batch.reason, batch.browser_session_id = "running", "", data.session_id
+    elif data.action == "configure":
+        if batch.state not in OPEN:
+            raise Problem(409, "dialer_closed")
+        if data.delay_seconds is None:
+            raise Problem(422, "dialer_delay_required")
     elif data.action == "pause":
         if batch.state in OPEN:
             batch.state, batch.reason = "paused", "paused_by_user"
@@ -398,6 +420,8 @@ def control(ident: UUID, data: Control, auth=Depends(widget_principal), db=Depen
         for row in rows:
             if row.state == "waiting":
                 row.state, row.reason = "skipped", "stopped_by_user"
+    if data.action in {"start", "configure"} and data.delay_seconds is not None:
+        batch.delay_seconds = data.delay_seconds
     batch.updated_at = now()
     audit(db, auth.p, "widget.dialer_" + data.action, batch.id)
     db.flush()
@@ -423,6 +447,9 @@ def claim_item(db, auth, item_id, session_id, target_id):
         raise Problem(409, "dialer_queue_changed")
     if any(row.state == "active" for row in rows) or pending_calls(db, db.get(Operator, auth.operator_id)):
         raise Problem(409, "operator_unavailable")
+    due = next_call_at(batch)
+    if due and due > now():
+        raise Problem(409, "dialer_delay_active")
     return item
 
 
@@ -455,6 +482,11 @@ def advance(ident: UUID, data: Next, auth=Depends(widget_principal), db=Depends(
         result = view(db, auth, batch)
         db.commit()
         return result
+    due = next_call_at(batch)
+    if due and due > now():
+        result = view(db, auth, batch)
+        db.commit()
+        return result
     item_id = item.id
     command = CallCommand(phone=item.phone, crm_contact_id=item.contact_id, mode="browser", client_request_id=item.id,
                           entity_type="leads", entity_id=item.lead_id, protocol_version=3, session_id=data.session_id)
@@ -469,7 +501,7 @@ def advance(ident: UUID, data: Next, auth=Depends(widget_principal), db=Depends(
         if batch.state == "running" and batch.browser_session_id == data.session_id and item.state == "waiting":
             if exc.code in SKIP_REASONS:
                 item.state, item.reason = "skipped", exc.code
-            elif exc.code not in {"dialer_not_running", "dialer_queue_changed"}:
+            elif exc.code not in {"dialer_not_running", "dialer_queue_changed", "dialer_delay_active"}:
                 batch.state, batch.reason = "paused", exc.code
         db.flush()
     batch = owned(db, auth, ident)

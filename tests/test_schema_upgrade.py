@@ -57,7 +57,7 @@ def test_upgrade_preserves_beta_contacts_and_calls(factory):
             [".venv/bin/alembic", "upgrade", "head"], env=env, check=True, capture_output=True
         )
         with engine.connect() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0021"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0022"
             assert (
                 db.scalar(text("SELECT name FROM contacts WHERE id=:id"), {"id": cid}) == "Original"
             )
@@ -82,11 +82,25 @@ def test_upgrade_preserves_beta_contacts_and_calls(factory):
             operator = Operator(tenant_id=tid, user_id=user.id, name="Upgrade operator", extension="700", status="free")
             db.add(operator)
             db.flush()
-            db.add(WidgetDialer(tenant_id=tid, operator_id=operator.id, amo_user_id=123, client_request_id=uuid.uuid4()))
+            batch = WidgetDialer(tenant_id=tid, operator_id=operator.id, amo_user_id=123,
+                                 client_request_id=uuid.uuid4(), delay_seconds=30)
+            db.add(batch)
+            db.flush()
+            batch_id = batch.id
+        rejected = subprocess.run([".venv/bin/alembic", "downgrade", "0021"], env=env, capture_output=True, text=True)
+        assert rejected.returncode != 0 and "Stop browser dialer queues with a delay" in rejected.stderr
+        with engine.begin() as db:
+            assert db.scalar(text("SELECT delay_seconds FROM widget_dialers WHERE id=:id"), {"id": batch_id}) == 30
+            db.execute(text("UPDATE widget_dialers SET delay_seconds=0"))
+        subprocess.run([".venv/bin/alembic", "downgrade", "0021"], env=env, check=True, capture_output=True)
+        subprocess.run([".venv/bin/alembic", "upgrade", "head"], env=env, check=True, capture_output=True)
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT delay_seconds FROM widget_dialers WHERE id=:id"), {"id": batch_id}) == 0
+            assert db.scalar(text("SELECT count(*) FROM call_attempts WHERE id=:id"), {"id": attempt}) == 1
         rejected = subprocess.run([".venv/bin/alembic", "downgrade", "0019"], env=env, capture_output=True, text=True)
         assert rejected.returncode != 0 and "Stop browser dialer queues" in rejected.stderr
         with engine.begin() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0021"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0022"
             db.execute(text("UPDATE widget_dialers SET state='stopped'"))
         subprocess.run([".venv/bin/alembic", "downgrade", "0019"], env=env, check=True, capture_output=True)
         subprocess.run([".venv/bin/alembic", "upgrade", "head"], env=env, check=True, capture_output=True)
@@ -98,7 +112,7 @@ def test_upgrade_preserves_beta_contacts_and_calls(factory):
         )
         assert rejected.returncode != 0 and "Callback history/configuration exists" in rejected.stderr
         with engine.connect() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0021"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0022"
             assert db.scalar(text("SELECT channel_units FROM call_attempts WHERE id=:id"), {"id": attempt}) == 2
     finally:
         engine.dispose()

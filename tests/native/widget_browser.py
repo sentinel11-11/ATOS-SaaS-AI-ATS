@@ -53,7 +53,9 @@ def widget(widget_base, factory, request, monkeypatch):
     widget["parallel"] = request.param == "parallel"
     widget["disconnect"] = request.param == "disconnect"
     widget["ringback"] = request.param == "ringback"
-    widget["bulk"] = request.param == "bulk"
+    widget["bulk"] = request.param in {"bulk", "bulk_delay"}
+    widget["delay"] = 4 if request.param == "bulk_delay" else 0
+    widget["navigate"] = request.param == "navigate"
     widget["incoming"] = request.param == "incoming"
     widget["stale_turn"] = request.param == "stale_turn"
     widget["recipient_id"] = widget["operator_id"]
@@ -169,8 +171,8 @@ def test_native_unregistered_browser_fails_before_any_originate(factory, widget,
 
 
 @pytest.mark.parametrize("native_asterisk", ["browser"], indirect=True)
-@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn"], indirect=True,
-                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn"])
+@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn", "bulk_delay", "navigate"], indirect=True,
+                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn", "queue-delay", "same-tab-navigation"])
 def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_asterisk, turn_server, tmp_path, monkeypatch):
     from ats.api import app
 
@@ -209,6 +211,7 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                                        "bulk": widget["bulk"],
                                        "incoming": widget["incoming"],
                                        "staleTurn": widget["stale_turn"],
+                                       "delaySeconds": widget["delay"], "navigate": widget["navigate"],
                                        "serverRingbackReference": bool(os.environ.get("ATS_NATIVE_CALLBACK_DIALPLAN"))}))
     # The Node process opens a TLS proxy and reports its port before launching Chromium.
     output = (tmp_path / "browser.log").open("w")
@@ -286,6 +289,8 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                 batch = db.scalar(select(WidgetDialer))
                 assert batch.state == "completed"
                 assert attempts[0].bridge_ended_at <= attempts[1].created_at
+                if widget["delay"]:
+                    assert attempts[1].created_at >= attempts[0].ended_at + timedelta(seconds=widget["delay"])
             if widget["incoming"]:
                 incoming = db.scalar(select(InboundCall))
                 assert incoming.status == "completed" and incoming.duration_seconds > 0

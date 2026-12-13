@@ -46,6 +46,8 @@ server.on('upgrade',(req,socket,head)=>{
     await page.goto('https://omkr.amocrm.ru/'+(receiver?'contacts/list':'leads/detail/101'));
     await page.evaluate(({port,token,receiver,staleTurn,expiredTurn})=>{
       window.iceConfigReads=0;window.initialTurnExpired=false;
+      window.pageHides=0;window.addEventListener('pagehide',()=>window.pageHides++);
+      window.APP={navigate:path=>{history.pushState({},'',path);window.widget.callbacks.destroy();window.widget.callbacks.render();}};
       function request(options,signed){
         const headers=Object.assign({},options.headers||{});if(signed)headers['X-Auth-Token']=token;
         if(options.contentType)headers['Content-Type']=options.contentType;
@@ -109,6 +111,11 @@ server.on('upgrade',(req,socket,head)=>{
       await page.locator('.rats-dialer-all').click();
       await page.locator('.rats-dialer-add').click();
       await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-waiting').length===2);
+      if(cfg.delaySeconds){
+        await page.locator('.rats-dialer-delay').fill(String(cfg.delaySeconds));
+        await page.locator('.rats-dialer-delay-apply').click();
+        await page.waitForFunction(()=>document.querySelector('.rats-dialer-delay-apply').disabled);
+      }
       await page.locator('.rats-dialer-start').click();
     }else await page.locator('.rats-start').click();
     if(recipient){
@@ -167,6 +174,17 @@ server.on('upgrade',(req,socket,head)=>{
       if(!result.relay)throw Error('Selected ICE candidate must use the TURN relay');
       if(!stats.some(s=>s.type==='inbound-rtp'&&s.received>5)||!stats.some(s=>s.type==='outbound-rtp'&&s.sent>5))throw Error('Bidirectional browser SRTP not established');
     }
+    if(cfg.navigate){
+      const before=(await mediaStats(page)).rows.find(row=>row.type==='inbound-rtp');
+      await page.evaluate(()=>{history.pushState({},'','/leads/list/');widget.callbacks.destroy();});
+      if(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded')!=='true')await page.locator('.rats-agent-toggle').click();
+      await page.locator('.rats-agent-open').click();
+      if(!page.url().endsWith('/leads/detail/101')||page.context().pages().length!==1)throw Error('Deal must open in the current CRM tab');
+      await page.waitForTimeout(1000);
+      const after=(await mediaStats(page)).rows.find(row=>row.type==='inbound-rtp');
+      if(await page.evaluate(()=>window.pageHides)||!after||after.received<=before.received||!await page.evaluate(()=>peers[0].connectionState==='connected'))
+        throw Error('SPA card navigation interrupted the real call');
+    }
     if(cfg.ringback){
       const before=(await mediaStats(mediaPage)).rows.find(row=>row.type==='inbound-rtp');
       await mediaPage.waitForTimeout(2500);
@@ -187,10 +205,15 @@ server.on('upgrade',(req,socket,head)=>{
       await recipient.locator('.rats-agent-hangup').click();
       await recipient.waitForFunction(()=>!document.querySelector('.rats-agent-hangup')||document.querySelector('.rats-agent-hangup').hidden,null,{timeout:10000});
     }else{
-      await page.locator(cfg.bulk?'.rats-agent-current-hangup':'.rats-hangup').click();
+      await page.locator(cfg.bulk?'.rats-agent-current-hangup':cfg.navigate?'.rats-agent-hangup':'.rats-hangup').click();
       if(!cfg.bulk)await page.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Завершён',null,{timeout:10000});
     }
     if(cfg.bulk){
+      if(cfg.delaySeconds){
+        await page.waitForFunction(()=>document.querySelector('.rats-dialer-feedback')?.textContent.includes('Следующий звонок через'),null,{timeout:10000});
+        await page.waitForTimeout(750);
+        if(await page.evaluate(()=>peers.length)!==1)throw Error('Queue started the next call during its delay');
+      }
       await page.waitForFunction(()=>peers.length===2&&peers[1].connectionState==='connected'&&document.querySelector('.rats-call-state').textContent==='Разговор',null,{timeout:25000});
       if(await page.evaluate(()=>peers.filter(pc=>pc.connectionState==='connected').length)!==1)throw Error('Bulk queue opened parallel calls');
       await page.waitForTimeout(1200);

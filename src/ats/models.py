@@ -706,6 +706,8 @@ class WidgetDialer(Owned, Base):
     browser_session_id: Mapped[UUID | None]
     state: Mapped[str] = mapped_column(String(16), default="draft", server_default="draft")
     reason: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    delay_seconds: Mapped[int] = mapped_column(default=0, server_default="0")
+    last_call_ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, server_default=func.now())
     __table_args__ = (
@@ -713,6 +715,7 @@ class WidgetDialer(Owned, Base):
         UniqueConstraint("tenant_id", "operator_id", "client_request_id", name="uq_widget_dialer_request"),
         ForeignKeyConstraint(["tenant_id", "operator_id"], ["operators.tenant_id", "operators.id"], ondelete="CASCADE"),
         CheckConstraint("state IN ('draft','running','paused','completed','stopped')", name="ck_widget_dialer_state"),
+        CheckConstraint("delay_seconds BETWEEN 0 AND 3600", name="ck_widget_dialer_delay"),
         Index("uq_widget_dialer_open", "tenant_id", "operator_id", unique=True,
               postgresql_where=text("state IN ('draft','running','paused')")),
     )

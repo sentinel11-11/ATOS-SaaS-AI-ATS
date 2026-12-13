@@ -42,7 +42,7 @@ def dialer(widget, browser_agent, monkeypatch, factory):
         'pipeline_id': 10 if i <= 5 else 20, 'status_id': 11 if i <= 5 else 21,
         '_embedded': {'contacts': [{'id': 1000+i, 'is_main': True}]}} for i in range(1, 13)}
     data = {'contacts': contacts, 'leads': leads, 'reads': [], 'barrier': None, 'error': None, 'ignore_filters': False,
-            'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
+            'on_lead_read': None, 'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
                 '_embedded': {'statuses': [{'id': pid+1, 'name': f'Stage {pid+1}'}]}} for pid in (10, 20)]}
 
     class CRM(AmoCRM):
@@ -78,6 +78,8 @@ def dialer(widget, browser_agent, monkeypatch, factory):
                 raise Rejected('crm_read_http_404')
             if data['barrier'] and '/leads/' in path:
                 data['barrier'].wait(timeout=10)
+            if data['on_lead_read'] and '/leads/' in path:
+                data['on_lead_read']()
             return source[ident]
 
         def close(self):
@@ -124,6 +126,84 @@ def finish(dialer, factory, call, success=True):
         attempt = db.scalar(select(Attempt).where(Attempt.status == 'prepared'))
         assert attempt is not None
         finish_attempt(db, attempt, 'completed' if success else 'failed', '' if success else 'no_answer')
+
+
+def configure_delay(dialer, current, seconds):
+    return request(dialer, 'post', f"/{current['id']}/control", {'action': 'configure', 'delay_seconds': seconds})['batch']
+
+
+def test_new_queue_retains_its_delay_and_start_can_explicitly_change_it(dialer):
+    body = {'client_request_id': str(uuid4()), 'delay_seconds': 3600}
+    current = request(dialer, 'post', body=body)['batch']
+    assert current['delay_seconds'] == 3600
+    assert request(dialer, 'post', body={**body, 'delay_seconds': 10})['batch']['delay_seconds'] == 3600
+    request(dialer, 'post', f"/{current['id']}/items", {'items': [selection(dialer, 1)]})
+    current = request(dialer, 'post', f"/{current['id']}/control",
+                      {'action': 'start', 'session_id': dialer['agent'], 'delay_seconds': 15})['batch']
+    assert current['delay_seconds'] == 15 and advance(dialer, current)['current_call']
+
+
+@pytest.mark.parametrize('success', [True, False])
+def test_delay_starts_at_call_end_and_is_enforced_across_polling_and_resume(dialer, factory, monkeypatch, success):
+    current = configure_delay(dialer, batch(dialer, start=True), 30)
+    current = advance(dialer, current)
+    first = current['current_call']
+    assert first and current['wait_seconds'] == 0  # No delay before the first call.
+    assert configure_delay(dialer, current, 30)['current_call']['call_id'] == first['call_id']
+    finish(dialer, factory, first, success=success)
+    with factory() as db:
+        ended = db.scalar(select(Attempt.ended_at))
+    monkeypatch.setattr('ats.widget_bulk.now', lambda: ended + timedelta(seconds=4))
+    for _ in range(2):
+        restored = request(dialer, 'get')['batch']
+        assert restored['delay_seconds'] == 30 and restored['wait_seconds'] == 26
+        current = advance(dialer, restored)
+        assert current['current_call'] is None and current['counts']['waiting'] == 2
+    assert current['next_call_at'] == (ended + timedelta(seconds=30)).isoformat()
+    request(dialer, 'post', f"/{current['id']}/control", {'action': 'pause'})
+    current = request(dialer, 'post', f"/{current['id']}/control", {'action': 'start', 'session_id': dialer['agent']})['batch']
+    assert advance(dialer, current)['current_call'] is None
+    monkeypatch.setattr('ats.widget_bulk.now', lambda: ended + timedelta(seconds=30))
+    current = advance(dialer, current)
+    assert current['current_call']['context']['phone'] == selection(dialer, 2)['phone']
+    assert advance(dialer, current)['current_call']['call_id'] == current['current_call']['call_id']
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(WidgetCall)) == 2
+
+
+def test_delay_can_be_changed_or_disabled_during_the_wait(dialer, factory, monkeypatch):
+    current = configure_delay(dialer, batch(dialer, start=True), 30)
+    current = advance(dialer, current)
+    finish(dialer, factory, current['current_call'])
+    with factory() as db:
+        ended = db.scalar(select(Attempt.ended_at))
+    monkeypatch.setattr('ats.widget_bulk.now', lambda: ended + timedelta(seconds=10))
+    assert configure_delay(dialer, current, 60)['wait_seconds'] == 50
+    assert advance(dialer, current)['current_call'] is None
+    assert configure_delay(dialer, current, 15)['wait_seconds'] == 5
+    assert configure_delay(dialer, current, 0)['wait_seconds'] == 0
+    assert advance(dialer, current)['current_call']['context']['phone'] == selection(dialer, 2)['phone']
+
+
+def test_delay_is_rechecked_after_crm_read_before_call_is_claimed(dialer, factory):
+    current = advance(dialer, batch(dialer, start=True))
+    finish(dialer, factory, current['current_call'])
+    def change_delay():
+        dialer['data']['on_lead_read'] = None
+        configure_delay(dialer, current, 60)
+    dialer['data']['on_lead_read'] = change_delay
+    current = advance(dialer, current)
+    assert current['state'] == 'running' and current['current_call'] is None
+    assert current['wait_seconds'] > 0 and current['counts']['waiting'] == 2
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(WidgetCall)) == 1
+
+
+@pytest.mark.parametrize('value', [-1, 3601, 1.5, '30', True])
+def test_delay_rejects_invalid_values_without_changing_the_queue(dialer, value):
+    current = batch(dialer)
+    request(dialer, 'post', f"/{current['id']}/control", {'action': 'configure', 'delay_seconds': value}, expected=422)
+    assert request(dialer, 'get')['batch']['delay_seconds'] == 0
 
 
 def test_own_deals_filter_is_enforced_even_if_crm_returns_other_users_or_pipelines(dialer):
@@ -303,6 +383,7 @@ def test_another_mapped_manager_cannot_read_or_mutate_this_queue(dialer, factory
     response = dialer['client'].get(BASE, headers=headers)
     assert response.status_code == 200 and response.json()['batch'] is None
     for path, body in [(f"/{current['id']}/control", {'action': 'stop'}),
+                       (f"/{current['id']}/control", {'action': 'configure', 'delay_seconds': 30}),
                        (f"/{current['id']}/next", {'session_id': dialer['agent']}),
                        (f"/{current['id']}/items", {'items': [selection(dialer, 6)]})]:
         assert dialer['client'].post(BASE+path, headers=headers, json=body).status_code == 404

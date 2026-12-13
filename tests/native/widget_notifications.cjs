@@ -23,6 +23,8 @@ const root = path.resolve(__dirname, '../..');
     await page.evaluate(() => {
       const fixture=window.fixture={state:'ringing_operator',events:{},uaCount:0,uaStops:0,micRequests:0,micStops:0,configReads:0,soundStarts:0,soundStops:0,pageHides:0,sequence:0,callRequests:[]};
       window.addEventListener('pagehide',()=>fixture.pageHides++);
+      fixture.navigate=path=>{history.pushState({},'',path);widget.callbacks.destroy();};
+      window.APP={navigate:path=>fixture.navigate(path)};
       const NativeAudio=window.AudioContext;
       window.AudioContext=class extends NativeAudio {
         createOscillator(){
@@ -126,12 +128,10 @@ const root = path.resolve(__dirname, '../..');
     assert.equal(await page.locator('.rats-agent-toggle').isVisible(),true);
     assert.equal(await page.evaluate(()=>fixture.uaStops),0);
     await page.locator('.rats-agent-toggle').click();
-    const popupPromise=context.waitForEvent('page');
     await page.locator('.rats-agent-open').click();
-    const popup=await popupPromise;await popup.waitForLoadState();
-    assert.ok(popup.url().endsWith('/contacts/detail/123'));
+    assert.ok(page.url().endsWith('/contacts/detail/123'));
+    assert.equal(context.pages().length,1);
     assert.equal(await page.evaluate(()=>fixture.pageHides),0);
-    await popup.close();
     const screenshot=path.join(root,'artifacts/widget-550-incoming.png');
     fs.mkdirSync(path.dirname(screenshot),{recursive:true});
     await page.screenshot({path:screenshot,fullPage:true});
@@ -146,6 +146,14 @@ const root = path.resolve(__dirname, '../..');
     assert.equal(await page.evaluate(()=>fixture.soundStarts),stopped);
     assert.equal(await page.locator('.rats-agent-answer').isVisible(),false);
     assert.equal(await page.evaluate(()=>fixture.uaCount),1);
+    // Older amoCRM pages can expose the Backbone router instead of navigate().
+    await page.evaluate(()=>{history.pushState({},'','/todo/');window.APP={router:{navigate(fragment,options){
+      if(options.trigger!==true)throw Error('Missing SPA route trigger');fixture.navigate('/'+fragment);
+    }}};});
+    await page.locator('.rats-agent-open').click();
+    assert.ok(page.url().endsWith('/contacts/detail/123'));
+    assert.equal(context.pages().length,1);
+    assert.equal(await page.evaluate(()=>fixture.uaStops),0);
     // A denied audio.play() must be actionable even when the phone was collapsed.
     await page.locator('.rats-agent-toggle').click();
     await page.evaluate(()=>{
