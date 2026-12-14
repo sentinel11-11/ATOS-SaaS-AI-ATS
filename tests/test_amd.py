@@ -3,6 +3,7 @@ import importlib.util
 import io
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -32,7 +33,14 @@ def emit(worker, ident, phase="result", status="MACHINE", cause="LONGGREETING-15
                       "Channel": CHANNELS["customer"], "Uniqueid": "fixture.customer", **extra})
 
 
-def answered(factory, data):
+def emit_parallel(worker, ident, **extra):
+    values = {"ObservationMode": "parallel", "ObservedChannel": CHANNELS["customer"],
+              "ObservedUniqueid": "fixture.customer", "Uniqueid": "fixture.observer",
+              "Channel": f"Local/{ident}@ats-beta-amd-spy-00000001;1", **extra}
+    emit(worker, ident, **values)
+
+
+def answered(factory, data, parallel=False):
     worker, ident = start(factory, data)
     leg_event(worker, ident, "operator", "created")
     leg_event(worker, ident, "operator", "answered")
@@ -40,8 +48,73 @@ def answered(factory, data):
     worker.call_control()
     leg_event(worker, ident, "customer", "created")
     leg_event(worker, ident, "customer", "answered")
-    emit(worker, ident, phase="started", status="", cause="")
+    (emit_parallel if parallel else emit)(worker, ident, phase="started", status="", cause="")
     return worker, ident
+
+
+@pytest.mark.parametrize("status", ["HUMAN", "MACHINE", "NOTSURE", "HANGUP", "UNAVAILABLE"])
+def test_parallel_results_leave_the_conversation_and_original_result_unchanged(factory, amd_call, status):
+    worker, ident = answered(factory, amd_call, parallel=True)
+    emit_parallel(worker, ident, status=status)
+    with factory() as db:
+        detection = db.get(AnswerDetection, UUID(ident))
+        assert detection.status == status and detection.finished_at
+        assert detection.channel == CHANNELS["customer"]
+        assert detection.parameters["observer"]["channel"].endswith(";1")
+        assert db.get(Operator, amd_call["operator_id"]).status == "busy"
+        assert db.get(Attempt, UUID(ident)).status == "accepted"
+        assert not db.scalar(select(Outbox.id).where(Outbox.kind == "control", Outbox.payload["command"].as_string() == "hangup"))
+        from ats.amd import frozen_config
+        frozen = frozen_config(settings(), detection)
+        assert frozen.ami_amd_total_analysis_ms == 5000 and not hasattr(frozen, "observer")
+    for role in ("operator", "customer"):
+        native(worker, role, "BridgeEnter")
+    result(worker, ident)
+    for role in ("operator", "customer"):
+        native(worker, role, "BridgeLeave")
+        native(worker, role, "Hangup")
+    with factory() as db:
+        assert db.get(Attempt, UUID(ident)).status == "completed"
+        assert db.get(Operator, amd_call["operator_id"]).status == "free"
+
+
+def test_parallel_source_and_customer_identity_cannot_switch_after_start(factory, amd_call):
+    worker, ident = answered(factory, amd_call, parallel=True)
+    for extra in ({"ObservedChannel": CHANNELS["operator"]}, {"ObservedUniqueid": "wrong"},
+                  {"Uniqueid": "wrong.observer"}, {"Channel": f"Local/{uuid4()}@ats-beta-amd-spy-00000001;1"},
+                  {"Channel": f"Local/{ident}@ats-beta-amd-spy-00000001;2"}, {"Leg": "operator"},
+                  {"ObservationMode": "unknown"}):
+        emit_parallel(worker, ident, **extra)
+    emit(worker, ident)
+    with factory() as db:
+        assert db.get(AnswerDetection, UUID(ident)).status == "checking"
+    emit_parallel(worker, ident)
+    emit_parallel(worker, ident, status="HUMAN")
+    with factory() as db:
+        assert db.get(AnswerDetection, UUID(ident)).status == "MACHINE"
+        assert db.scalar(select(func.count()).select_from(CallEvent).where(CallEvent.attempt_id == UUID(ident), CallEvent.event == "amd_result")) == 1
+
+
+def test_parallel_result_cannot_replace_a_started_legacy_check(factory, amd_call):
+    worker, ident = answered(factory, amd_call)
+    emit_parallel(worker, ident)
+    with factory() as db:
+        assert db.get(AnswerDetection, UUID(ident)).status == "checking"
+
+
+@pytest.mark.parametrize("event", ["failed", "channel_hangup"])
+def test_parallel_hangup_never_rewrites_a_standard_call_terminal_reason(factory, amd_call, event):
+    from ats.services import ingest
+
+    worker, ident = answered(factory, amd_call, parallel=True)
+    emit_parallel(worker, ident, status="HANGUP", cause="CHANNEL_HANGUP")
+    with factory.begin() as db:
+        attempt = db.get(Attempt, UUID(ident))
+        attempt.call_flow = "standard"
+        ingest(db, attempt.tenant_id, "multicom_ami", f"parallel-{event}", ident, event)
+    worker.inbox()
+    with factory() as db:
+        assert db.get(Attempt, UUID(ident)).reason != "customer_ended_during_amd"
 
 
 @pytest.mark.parametrize("status,kind", [("MACHINE", "robot"), ("HUMAN", "human"),
@@ -90,7 +163,7 @@ def test_amd_is_disabled_by_default_and_unsolicited_results_are_ignored(factory,
 
 
 @pytest.mark.parametrize("late", [False, True])
-def test_hangup_during_amd_is_a_finished_call_without_inventing_a_bridge(factory, amd_call, late):
+def test_legacy_hangup_during_amd_is_a_finished_call_without_inventing_a_bridge(factory, amd_call, late):
     worker, ident = answered(factory, amd_call)
     if not late:
         emit(worker, ident, status="HANGUP", cause="CHANNEL_HANGUP")
@@ -206,3 +279,47 @@ def test_amd_installer_upgrades_published_v3_and_preserves_every_other_context(t
     path.write_text(original.replace(installer.OLD_RECORD, installer.OLD_RECORD.replace(".wav)", ".wav,m)")))
     with pytest.raises(ValueError, match="media recording differs"):
         installer.install(path)
+
+
+@pytest.mark.parametrize("version", [4, 5, 6])
+def test_amd_installer_replaces_published_blocking_versions_without_other_changes(tmp_path, version):
+    spec = importlib.util.spec_from_file_location("amd_installer", Path(__file__).parents[1] / "scripts/install-amd.py")
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    prefix = "[ats-beta]\n" + installer.NEW_DIAL + "\n[ats-beta-answer]\n" + installer.NEW_RECORD + "\n[custom]\nexten => s,1,Hangup()\n\n"
+    original = prefix + (Path(__file__).parent / f"fixtures/mobile-callback-v{version}.conf").read_text()
+    path = tmp_path / "extensions.conf"
+    path.write_text(original)
+    backup = installer.install(path)
+    assert backup.read_text() == original
+    updated = path.read_text()
+    assert updated.startswith(prefix) and "[ats-beta-amd-spy]" in updated and "Answer(0,i)" in updated
+    assert "av(__ATS_ATTEMPT_ID=" in updated and "ChanSpy(${ATS_AMD_TARGET_ID},qouES)" in updated
+    assert installer.install(path) is None
+
+
+@pytest.mark.parametrize("problem", ["active_call", "missing_spy"])
+def test_amd_installation_checks_readiness_before_writing_dialplan(tmp_path, monkeypatch, problem):
+    spec = importlib.util.spec_from_file_location("amd_installer", Path(__file__).parents[1] / "scripts/install-amd.py")
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    original = "[ats-beta]\n" + installer.OLD_DIAL + "\n[ats-beta-answer]\n" + installer.OLD_RECORD + "\n"
+    path = tmp_path / "extensions.conf"
+    path.write_text(original)
+    monkeypatch.setattr("sys.argv", ["install-amd.py", "--dialplan-file", str(path)])
+    monkeypatch.setattr(installer.os, "geteuid", lambda: 0)
+    def run(args, **_kwargs):
+        action = args[-1]
+        if action == "core show channels count":
+            output = "1 active channels\n" if problem == "active_call" else "0 active channels\n"
+        elif action == "core show application ChanSpy" and problem == "missing_spy":
+            output = "No such application"
+        else:
+            output = f"'{action.rsplit(' ', 1)[-1]}'\n[Syntax]\n"
+        return SimpleNamespace(returncode=0, stdout=output)
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    monkeypatch.setattr(installer.callback, "install_audio", lambda: pytest.fail("must not touch directories"))
+    with pytest.raises(SystemExit) as error:
+        installer.main()
+    assert error.value.code == 1 and path.read_text() == original
+    assert list(tmp_path.iterdir()) == [path]

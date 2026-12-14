@@ -49,7 +49,8 @@ def prepare(db, attempt, config):
 
 def frozen_config(config, detection):
     return config.model_copy(update={"ami_amd_enabled": detection is not None,
-                                     **(detection.parameters if detection else {})})
+        **{key: value for key, value in (detection.parameters if detection else {}).items()
+           if key in {"ami_" + option for option in OPTIONS}}})
 
 
 def handle_frame(factory, tenant_id, frame):
@@ -80,7 +81,25 @@ def handle_frame(factory, tenant_id, frame):
         detection = db.get(AnswerDetection, ident)
         if not attempt or attempt.route != "multicom_ami" or not detection or detection.tenant_id != tenant_id:
             return True
-        channel, uniqueid = str(frame.get("Channel", "")), str(frame.get("Uniqueid", ""))
+        if frame.get("ObservationMode", "") not in {"", "parallel"}:
+            return True
+        parallel = frame.get("ObservationMode") == "parallel"
+        observer = None
+        if parallel:
+            observer = {"mode": "parallel", "channel": str(frame.get("Channel", "")),
+                        "uniqueid": str(frame.get("Uniqueid", ""))}
+            if (not observer["channel"].startswith(f"Local/{ident}@ats-beta-amd-spy-")
+                or not observer["channel"].endswith(";1") or len(observer["channel"]) > 160
+                or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", observer["uniqueid"])):
+                return True
+            previous = detection.parameters.get("observer")
+            if (previous and previous != observer) or (phase == "result" and not previous):
+                return True
+            channel, uniqueid = str(frame.get("ObservedChannel", "")), str(frame.get("ObservedUniqueid", ""))
+        else:
+            if detection.parameters.get("observer"):
+                return True
+            channel, uniqueid = str(frame.get("Channel", "")), str(frame.get("Uniqueid", ""))
         if (len(channel) > 160 or not channel.startswith(detection.endpoint)
             or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", uniqueid)):
             return True
@@ -97,14 +116,16 @@ def handle_frame(factory, tenant_id, frame):
             if detection.started_at:
                 return True
             detection.channel, detection.uniqueid = channel, uniqueid
+            if observer:
+                detection.parameters = {**detection.parameters, "observer": observer}
             detection.status, detection.started_at = "checking", now()
             event(db, attempt, "amd_checking")
         elif detection.started_at:
             detection.status, detection.cause, detection.finished_at = status, cause[:120], now()
-            if (status == "HANGUP" and attempt.status == "failed" and not attempt.bridged_at
+            if (not parallel and status == "HANGUP" and attempt.status == "failed" and not attempt.bridged_at
                 and attempt.reason in {"", "customer_unavailable", "callback_originate_failed"}):
                 attempt.reason = "customer_ended_during_amd"
-            if status == "HANGUP" and attempt.call_flow in {"mobile_callback", "browser_callback"} and not attempt.bridged_at:
+            if not parallel and status == "HANGUP" and attempt.call_flow in {"mobile_callback", "browser_callback"} and not attempt.bridged_at:
                 # The called channel's hangup handler can report after the
                 # caller's terminal event. Reconcile that order from actual
                 # hangup evidence instead of leaving a false completed claim.

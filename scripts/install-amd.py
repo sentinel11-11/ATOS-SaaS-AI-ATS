@@ -61,7 +61,11 @@ def main():
         parser.error("Run as root using /opt/ats-beta/.venv/bin/python")
     try:
         contents(args.dialplan_file.read_bytes())
-        for app in ("AMD", "TryExec", "Gosub", "UserEvent"):
+        state = subprocess.run(["asterisk", "-rx", "core show channels count"], capture_output=True, text=True, timeout=10)
+        count = re.search(r"^(\d+) active channels\s*$", state.stdout, re.M)
+        if state.returncode or not count or count[1] != "0":
+            raise callback.InstallationError("Stop dialing and finish calls before replacing AMD contexts")
+        for app in ("AMD", "Originate", "ChanSpy", "MixMonitor", "StopMixMonitor", "TryExec", "Gosub", "UserEvent"):
             result = subprocess.run(["asterisk", "-rx", f"core show application {app}"],
                                     capture_output=True, text=True, timeout=10)
             if result.returncode or f"'{app}'" not in result.stdout or "[Syntax]" not in result.stdout:
@@ -71,7 +75,7 @@ def main():
         print("AMD hooks installed. AMD remains controlled by the tenant setting; no calls were placed.")
         if backup:
             print(f"Private backup: {backup}")
-        print("Next: asterisk -rx 'dialplan reload'. Enable AMD in the site's AMI settings for a test.")
+        print("Update/restart ATOS API and workers before reloading this dialplan; see docs/ASTERISK_AMD_RU.md.")
     except callback.InstallationError as error:
         parser.exit(1, f"AMD installation failed: {error}\n")
     except (OSError, ValueError, subprocess.SubprocessError) as error:

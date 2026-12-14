@@ -327,6 +327,7 @@ def handle_frame(factory, tenant_id, frame):
                 )
                 detection = db.get(AnswerDetection, attempt.id)
                 if (not attempt.bridged_at and detection and detection.status == "HANGUP"
+                    and not detection.parameters.get("observer")
                     and reason != "operator_cancelled"):
                     state, reason = "failed", "customer_ended_during_amd"
                 result = {"state": state, "reason": reason if state == "failed" else ""}

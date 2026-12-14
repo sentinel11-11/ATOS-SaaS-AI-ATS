@@ -456,7 +456,7 @@ it('registers on the pipeline without a card and expands the global phone only f
   expect(document.querySelector('.rats-agent-client').textContent).toContain('+79990000101');
   expect(document.querySelector('.rats-agent-answer').hidden).toBe(false);
   expect(document.querySelector('.rats-agent-open').getAttribute('href')).toBe('/contacts/detail/123');
-  expect(document.querySelector('.rats-agent-open').target).toBe('_blank');
+  expect(document.querySelector('.rats-agent-open').target).toBe('_self');
   expect(phone.mic).not.toHaveBeenCalled();
   expect(phone.signed.mock.calls.some(([o])=>pathOf(o).endsWith('/calls'))).toBe(false);
 });

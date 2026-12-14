@@ -21,6 +21,7 @@ V2_SHA256 = "0ee1d597fa3734943521fb7d60f6f5daef3a12df4594d5ca18e48ddc3ec8e9a1"
 V3_SHA256 = "d0ce3b6342e0937d53b0b9041bcac5103e08e252c0a92ffafa1a2ac67dea81e0"
 V4_SHA256 = "2430c84111234b830e50aab7f2f61f7be660e5ce5af7173eafea52a0896c25d7"
 V5_SHA256 = "8f2ac885da8d822404e4a499eec8aee139683ce17804ca6ce8bff3b994cb8f14"
+V6_SHA256 = "af852552999b168febc51a4e1bb508ef15e9c20f81f5803228f89293ce58eca6"
 BLOCK_START = "; Mobile operator-first callback. The manager must press 1 before customer authorization."
 
 
@@ -67,7 +68,7 @@ def dialplan_bytes(original, block, *, require_base=True):
         v4_contexts = v3_contexts | {"ats-beta-amd", "ats-beta-amd-report"}
         if (v3_start >= 0 and set(headers).intersection(required) == v4_contexts
             and all(headers.count(name) == 1 for name in v4_contexts)
-            and hashlib.sha256(contents[v3_start:].rstrip().encode()).hexdigest() in {V4_SHA256, V5_SHA256}):
+            and hashlib.sha256(contents[v3_start:].rstrip().encode()).hexdigest() in {V4_SHA256, V5_SHA256, V6_SHA256}):
             return contents[:v3_start].encode() + block.encode() + b"\n"
         raise InstallationError("Existing callback contexts differ; review them before replacement")
     return original.rstrip() + b"\n\n" + block.encode() + b"\n"

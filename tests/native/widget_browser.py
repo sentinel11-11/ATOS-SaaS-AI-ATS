@@ -50,12 +50,13 @@ TURN_IMAGE = "coturn/coturn@sha256:71c3c990283385567f11794ee692e3a47b66fd9b0bb39
 def widget(widget_base, factory, request, monkeypatch):
     widget = widget_base
     widget["cross"] = request.param is True
-    widget["parallel"] = request.param == "parallel"
+    widget["parallel"] = request.param in {"parallel", "parallel_amd_sessions"}
     widget["disconnect"] = request.param == "disconnect"
     widget["ringback"] = request.param == "ringback"
-    widget["bulk"] = request.param in {"bulk", "bulk_delay"}
+    widget["bulk"] = request.param in {"bulk", "bulk_delay", "parallel_amd_bulk"}
     widget["delay"] = 4 if request.param == "bulk_delay" else 0
     widget["navigate"] = request.param == "navigate"
+    widget["amd"] = request.param in {"parallel_amd", "parallel_amd_sessions", "parallel_amd_bulk"}
     widget["incoming"] = request.param == "incoming"
     widget["stale_turn"] = request.param == "stale_turn"
     widget["recipient_id"] = widget["operator_id"]
@@ -171,12 +172,16 @@ def test_native_unregistered_browser_fails_before_any_originate(factory, widget,
 
 
 @pytest.mark.parametrize("native_asterisk", ["browser"], indirect=True)
-@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn", "bulk_delay", "navigate"], indirect=True,
-                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn", "queue-delay", "same-tab-navigation"])
+@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn", "bulk_delay", "navigate", "parallel_amd", "parallel_amd_sessions", "parallel_amd_bulk"], indirect=True,
+                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn", "queue-delay", "same-tab-navigation", "parallel-amd", "parallel-amd-sessions", "parallel-amd-bulk"])
 def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_asterisk, turn_server, tmp_path, monkeypatch):
     from ats.api import app
 
     root = Path(__file__).parents[2]
+    if widget["amd"]:
+        for key, value in {"ATS_AMI_AMD_ENABLED": "true", "ATS_AMI_AMD_TOTAL_ANALYSIS_MS": "5000",
+                           "ATS_AMI_AMD_GREETING_MS": "10000", "ATS_AMI_AMD_MAX_WORD_MS": "10000"}.items():
+            monkeypatch.setenv(key, value)
     subprocess.run(["docker", "exec", native_asterisk, "asterisk", "-C", "/input/asterisk.conf", "-rx", "rtp set debug on"], check=True, capture_output=True)
     certificate(tmp_path)
     # Uvicorn binds an ephemeral local port; no external CRM or PSTN is contacted.
@@ -264,7 +269,13 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
             with factory() as db:
                 rows = db.scalars(select(Attempt)).all()
                 if rows and all(row.status in {"completed", "failed"} for row in rows):
-                    break
+                    observations_done = True
+                    if widget["amd"]:
+                        from ats.models import AnswerDetection
+
+                        observations_done = all(db.get(AnswerDetection, row.id).finished_at for row in rows)
+                    if observations_done:
+                        break
             time.sleep(0.05)
         with factory() as db:
             attempts = db.scalars(select(Attempt).order_by(Attempt.created_at, Attempt.id)).all()
@@ -275,6 +286,14 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
             attempt = attempts[0]
             assert attempt.call_flow == "browser_callback" and attempt.channel_units == 1
             assert attempt.bridged_at and attempt.bridge_ended_at
+            if widget["amd"]:
+                from ats.models import AnswerDetection
+
+                for checked in attempts:
+                    detection = db.get(AnswerDetection, checked.id)
+                    assert detection and detection.started_at and detection.finished_at
+                    assert detection.parameters["observer"]["mode"] == "parallel"
+                    assert checked.bridged_at < detection.finished_at
             assert db.get(Operator, widget["operator_id"]).status == "free"
             assert db.get(Operator, widget["recipient_id"]).status == "free"
             assert attempt.route_snapshot["operator_id"] == str(widget["recipient_id"])
@@ -299,6 +318,13 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
         assert len(peer["invites"]) == (2 if widget["parallel"] or widget["bulk"] else 1)
         assert all(row["role"] == "customer" for row in peer["invites"])
         assert peer["rtp_packets"] > 5
+        if widget["amd"]:
+            for _ in range(30):
+                remaining = worker.driver("multicom_ami", widget["tenant_id"]).channels()
+                if not remaining:
+                    break
+                time.sleep(.05)
+            assert remaining == [], remaining
     finally:
         if process.poll() is None:
             process.terminate()

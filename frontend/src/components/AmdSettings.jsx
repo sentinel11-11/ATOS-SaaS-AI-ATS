@@ -19,7 +19,7 @@ export default function AmdSettings({ value, onChange }) {
   return <div className="rounded-2xl border border-line2 p-4 flex flex-col gap-3">
     <h3 className="text-sm font-bold text-white">Определение ответа робота — Asterisk AMD</h3>
     <label className="text-xs text-white flex items-center gap-2"><input type="checkbox" checked={!!value.amd_enabled} onChange={(event) => onChange('amd_enabled', event.target.checked)} />Проверять ответ клиента через AMD</label>
-    <p className="text-xs text-muted">Проверка добавляет задержку до соединения с менеджером — до {Number(value.amd_total_analysis_ms ?? 5000) / 1000} с. Результат вероятностный. Звонки не сбрасываются автоматически. Перед включением установите AMD-диалплан на VPS.</p>
+    <p className="text-xs text-muted">После установки параллельного AMD-диалплана проверка идёт в фоне до {Number(value.amd_total_analysis_ms ?? 5000) / 1000} с, без ожидания перед разговором. Анализируется только голос клиента. Результат вероятностный; звонки не сбрасываются автоматически.</p>
     {fields(basic)}
     <details className="text-xs text-muted"><summary className="cursor-pointer">Расширенные параметры AMD</summary><div className="mt-3">{fields(advanced)}</div></details>
   </div>;

@@ -69,6 +69,8 @@ class Peer:
                 sample = 0xD5  # A-law silence following a short greeting.
             if role == "customer" and self.mode == "amd_unsure" and int(elapsed / .12) % 2:
                 sample = 0xD5
+            if role == "customer" and self.mode == "amd_silent":
+                sample = 0xD5
             # A non-silent 500 Hz fixture tone lets the browser assert decoded
             # audio after ringback, rather than merely counting SRTP packets.
             audio = bytes([sample]) * 160
@@ -83,7 +85,7 @@ class Peer:
                          kind=dialog["dtmf"], marker=index == 0, stamp=event_stamp)
                     time.sleep(0.02)
                 dtmf_sent = True
-            customer_limit = .25 if self.mode == "amd_hangup" else 5 if self.mode.startswith("amd_") else 25 if self.mode == "browser" else 2
+            customer_limit = .25 if self.mode == "amd_hangup" else 7 if self.mode == "amd_parallel" else 5 if self.mode.startswith("amd_") else 25 if self.mode == "browser" else 2
             if ((role == "customer" and elapsed > customer_limit)
                 or (role == "operator" and self.mode == "no_confirmation" and elapsed > 3)) and not bye_sent:
                 self.bye(dialog)
@@ -104,6 +106,8 @@ class Peer:
                     if audio and all(value == expected for value in audio):
                         if not self.state["media_received"][role]:
                             self.state["media_received"][role] = True
+                            if self.state.get("customer_answered_at"):
+                                self.state["first_customer_audio_delay_ms" if role == "operator" else "first_operator_audio_delay_ms"] = round((time.time() - self.state["customer_answered_at"]) * 1000, 3)
                             self.save()
             except (socket.timeout, IndexError):
                 pass
@@ -168,6 +172,9 @@ class Peer:
                     f"a=rtpmap:8 PCMA/8000\r\na=rtpmap:{dialog['dtmf']} telephone-event/8000\r\n"
                     f"a=fmtp:{dialog['dtmf']} 0-16\r\na=sendrecv\r\n"
                 )
+                if role == "customer" and not self.state.get("customer_answered_at"):
+                    self.state["customer_answered_at"] = time.time()
+                    self.save()
                 saved, target = self.reply(data, address, "200 OK", sdp, tag="fixture-" + role)
                 dialog.update(headers=saved, to=target)
             elif data.startswith("ACK ") and ident in self.dialogs:

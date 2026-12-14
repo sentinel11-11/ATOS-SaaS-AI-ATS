@@ -628,7 +628,7 @@ def drain_inbox(db):
 
         detection = db.get(AnswerDetection, attempt.id)
         if (attempt.call_flow == "standard" and attempt.status in ACTIVE and not attempt.answered_at
-            and detection and detection.status == "HANGUP"):
+            and detection and detection.status == "HANGUP" and not detection.parameters.get("observer")):
             finish_attempt(db, attempt, "failed", "customer_ended_during_amd")
             row.status = "processed"
             return True
@@ -670,7 +670,7 @@ def drain_inbox(db):
         from ats.models import AnswerDetection
 
         detection = db.get(AnswerDetection, attempt.id)
-        if detection and detection.status == "HANGUP":
+        if detection and detection.status == "HANGUP" and not detection.parameters.get("observer"):
             reason = "customer_ended_during_amd"
     finish_attempt(db, attempt, row.event, reason)
     row.status = "processed"

@@ -32,7 +32,8 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
         f"astvarlibdir=/var/lib/asterisk\nastdatadir={data_dir}\nastdbdir=/tmp\nastlogdir=/tmp\n"
         "astrundir=/tmp\nastspooldir=/var/spool/asterisk\nastagidir=/tmp/agi\n[options]\nverbose=5\n"
     )
-    (folder / "modules.conf").write_text("[modules]\nautoload=yes\n" + ("noload=app_amd.so\n" if mode == "amd_missing" else ""))
+    unavailable = {"amd_missing": "app_amd.so", "amd_spy_missing": "app_chanspy.so", "amd_originate_missing": "app_originate.so"}
+    (folder / "modules.conf").write_text("[modules]\nautoload=yes\n" + (f"noload={unavailable[mode]}\n" if mode in unavailable else ""))
     (folder / "amd.conf").write_text("[general]\n")
     (folder / "indications.conf").write_text("[general]\ncountry=ru\n[ru]\ndescription=Russia\nring=425/1000,0/4000\n")
     (folder / "logger.conf").write_text("[logfiles]\nconsole=notice,warning,error,verbose(5)\n")
