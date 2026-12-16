@@ -174,6 +174,23 @@ server.on('upgrade',(req,socket,head)=>{
       if(!result.relay)throw Error('Selected ICE candidate must use the TURN relay');
       if(!stats.some(s=>s.type==='inbound-rtp'&&s.received>5)||!stats.some(s=>s.type==='outbound-rtp'&&s.sent>5))throw Error('Bidirectional browser SRTP not established');
     }
+    if(cfg.drag){
+      const before=(await mediaStats(page)).rows.find(row=>row.type==='inbound-rtp');
+      if(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded')!=='true')await page.locator('.rats-agent-toggle').click();
+      const handle=await page.locator('.rats-agent-toggle').boundingBox();
+      await page.mouse.move(handle.x+60,handle.y+20);
+      await page.mouse.down();
+      await page.mouse.move(160,90,{steps:10});
+      await page.mouse.up();
+      if(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded')!=='true')throw Error('Dragging collapsed the phone');
+      const moved=await page.locator('#rats-browser-agent').boundingBox();
+      if(Math.abs(moved.x-handle.x)<50)throw Error('Phone did not move during the call');
+      await page.waitForTimeout(1000);
+      const after=(await mediaStats(page)).rows.find(row=>row.type==='inbound-rtp');
+      if(!after||after.received<=before.received||!await page.evaluate(()=>peers[0].connectionState==='connected'))
+        throw Error('Moving the phone interrupted the real call');
+      console.log('PASS: phone moved while real WebRTC/SRTP media continued');
+    }
     if(cfg.navigate){
       const before=(await mediaStats(page)).rows.find(row=>row.type==='inbound-rtp');
       await page.evaluate(()=>{history.pushState({},'','/leads/list/');widget.callbacks.destroy();});
@@ -205,7 +222,7 @@ server.on('upgrade',(req,socket,head)=>{
       await recipient.locator('.rats-agent-hangup').click();
       await recipient.waitForFunction(()=>!document.querySelector('.rats-agent-hangup')||document.querySelector('.rats-agent-hangup').hidden,null,{timeout:10000});
     }else{
-      await page.locator(cfg.bulk?'.rats-agent-current-hangup':cfg.navigate?'.rats-agent-hangup':'.rats-hangup').click();
+      await page.locator(cfg.bulk?'.rats-agent-current-hangup':cfg.navigate||cfg.drag?'.rats-agent-hangup':'.rats-hangup').click();
       if(!cfg.bulk)await page.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Завершён',null,{timeout:10000});
     }
     if(cfg.bulk){

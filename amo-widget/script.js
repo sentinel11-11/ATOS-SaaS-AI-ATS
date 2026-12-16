@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.7.0';
+    var VERSION = '5.7.1';
     var ROOT = 'rats-widget-root';
     var alive = false;
     var wired = false;
@@ -79,12 +79,21 @@ define(['jquery'], function ($) {
     var ringtoneCallId = null;
     var ringtoneNodes = [];
     var ringerEnabled = true;
+    var phonePosition = null;
+    var phoneDrag = null;
+    var phoneSkipClick = false;
+    var phoneSizeObserver = null;
+    var phoneObservedPanel = null;
     try {
       var savedMode=window.localStorage.getItem('rats.phone.mode');
       if(savedMode==='forward'||savedMode==='browser')mode=savedMode;
       ringerEnabled = window.localStorage.getItem('rats.phone.sound') !== 'off';
       preferredExpanded = window.localStorage.getItem('rats.phone.expanded') === 'yes';
       phoneExpanded = preferredExpanded;
+    } catch (ignore) {}
+    try {
+      var savedPosition=JSON.parse(window.localStorage.getItem('rats.phone.position'));
+      if(savedPosition&&Number.isFinite(savedPosition.left)&&Number.isFinite(savedPosition.top))phonePosition=savedPosition;
     } catch (ignore) {}
 
     var ERROR_MAP = {
@@ -691,12 +700,68 @@ define(['jquery'], function ($) {
         agentStatus=serverError(e);drawAgent();
       }).finally(function(){if(epoch===connectionEpoch)heartbeatInFlight=false;});
     }
+    function positionPhone(panel){
+      if(!panel||!panel.isConnected||panel.hidden)return;
+      if(!phonePosition){panel.style.left='';panel.style.top='';panel.style.right='';panel.style.bottom='';return;}
+      var rect=panel.getBoundingClientRect(),width=document.documentElement.clientWidth||window.innerWidth,height=window.innerHeight;
+      panel.style.right='auto';panel.style.bottom='auto';
+      panel.style.left=Math.round(Math.max(12,Math.min(phonePosition.left,width-rect.width-12)))+'px';
+      panel.style.top=Math.round(Math.max(12,Math.min(phonePosition.top,height-rect.height-12)))+'px';
+    }
+    function rememberPhonePosition(panel){
+      if(phonePosition){var rect=panel.getBoundingClientRect();phonePosition={left:rect.left,top:rect.top};}
+      try{
+        if(phonePosition)window.localStorage.setItem('rats.phone.position',JSON.stringify(phonePosition));
+        else window.localStorage.removeItem('rats.phone.position');
+      }catch(ignore){}
+    }
+    function phonePointerDown(e){
+      var handle=e.target.closest&&e.target.closest('#rats-browser-agent .rats-agent-toggle');
+      if(!handle||e.button!==0||e.isPrimary===false||phoneDrag)return;
+      phoneSkipClick=false;
+      var rect=handle.parentNode.getBoundingClientRect();
+      phoneDrag={id:e.pointerId,x:e.clientX,y:e.clientY,left:rect.left,top:rect.top,handle:handle,previous:phonePosition,moved:false};
+      try{handle.setPointerCapture(e.pointerId);}catch(ignore){}
+    }
+    function phonePointerMove(e){
+      if(!phoneDrag||e.pointerId!==phoneDrag.id)return;
+      var dx=e.clientX-phoneDrag.x,dy=e.clientY-phoneDrag.y;
+      if(!phoneDrag.moved&&Math.abs(dx)+Math.abs(dy)<5)return;
+      phoneDrag.moved=true;
+      phoneDrag.handle.parentNode.classList.add('rats-agent-dragging');
+      phonePosition={left:phoneDrag.left+dx,top:phoneDrag.top+dy};
+      positionPhone(phoneDrag.handle.parentNode);
+      e.preventDefault();
+    }
+    function finishPhoneDrag(cancelled){
+      var drag=phoneDrag;if(!drag)return;
+      phoneDrag=null;
+      var panel=drag.handle.parentNode;
+      panel.classList.remove('rats-agent-dragging');
+      if(cancelled){phonePosition=drag.previous;positionPhone(panel);}
+      else if(drag.moved){rememberPhonePosition(panel);phoneSkipClick=true;}
+      try{drag.handle.releasePointerCapture(drag.id);}catch(ignore){}
+    }
+    function phonePointerEnd(e){
+      if(phoneDrag&&e.pointerId===phoneDrag.id)finishPhoneDrag(e.type!=='pointerup');
+    }
+    function phonePositionKey(e){
+      if(!e.target.matches||!e.target.matches('#rats-browser-agent .rats-agent-toggle')||e.ctrlKey||e.altKey||e.metaKey)return;
+      var moves={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]},panel=e.target.parentNode;
+      if(e.key==='Home')phonePosition=null;
+      else if(moves[e.key]){
+        var rect=panel.getBoundingClientRect(),step=e.shiftKey?50:20,delta=moves[e.key];
+        phonePosition={left:rect.left+delta[0]*step,top:rect.top+delta[1]*step};
+      }else return;
+      e.preventDefault();positionPhone(panel);rememberPhonePosition(panel);
+    }
+    function phoneViewportChanged(){positionPhone(document.getElementById('rats-browser-agent'));}
     function drawAgent(){
       var panel=document.getElementById('rats-browser-agent');
       var host=element('rats-agent-host');
       if(!panel){panel=document.createElement('section');panel.id='rats-browser-agent';panel.className='rats-agent rats-agent-fallback';
         panel.setAttribute('role','region');panel.setAttribute('aria-label','Телефон RATS');
-        panel.innerHTML='<button type="button" class="rats-agent-toggle" aria-controls="rats-agent-details" aria-expanded="false">'+
+        panel.innerHTML='<button type="button" class="rats-agent-toggle" aria-controls="rats-agent-details" aria-expanded="false" title="Перетащите за заголовок, чтобы переместить окно. Стрелки — перемещение, Home — вернуть в угол.">'+
           '<span class="rats-agent-dot" aria-hidden="true"></span><span class="rats-agent-heading"><span class="rats-agent-title">Телефон RATS</span><span class="rats-agent-summary"></span></span><span class="rats-agent-chevron" aria-hidden="true"></span></button>'+
           '<nav class="rats-agent-tabs" aria-label="Режим телефона" hidden><button type="button" class="rats-agent-phone">Телефон</button><button type="button" class="rats-agent-dialer">Обзвон</button></nav>' +
           '<div class="rats-agent-current" hidden><div><a class="rats-agent-current-contact rats-crm-link" target="_self"></a><small class="rats-agent-current-state"></small></div><button type="button" class="rats-agent-current-answer rats-answer" hidden>Ответить</button><button type="button" class="rats-agent-current-audio rats-text" hidden>Включить звук</button><button type="button" class="rats-agent-current-hangup rats-danger">Завершить</button></div>' +
@@ -710,6 +775,12 @@ define(['jquery'], function ($) {
           '<button type="button" class="rats-agent-availability rats-text">Перерыв</button><div class="rats-agent-version">RATS '+VERSION+'</div></div>';
       }
       if(panel.parentNode!==document.body)document.body.appendChild(panel);
+      if(alive&&phoneObservedPanel!==panel){
+        finishPhoneDrag(true);
+        if(phoneSizeObserver)phoneSizeObserver.disconnect();
+        phoneObservedPanel=panel;
+        if(window.ResizeObserver){phoneSizeObserver=new ResizeObserver(function(){positionPhone(panel);});phoneSizeObserver.observe(panel);}
+      }
       var ringing=!!receiveCall&&sipIncoming&&!incomingAutoAnswer&&receiveCall.state==='ringing_operator'&&!receiveCall.cancel_requested;
       if(ringing&&notifiedCallId!==receiveCall.call_id){notifiedCallId=receiveCall.call_id;phoneExpanded=true;}
       var current=receiveCall||(callId&&call&&callId!==endedBrowserCallId?call:null),state=current&&(current.state||callState);
@@ -774,6 +845,7 @@ define(['jquery'], function ($) {
         host.hidden=!agentStatus||(mode!=='browser'&&!sipSession);
         safeText(host.querySelector('.rats-phone-status'),agentStatus);
       }
+      positionPhone(panel);
       syncRingtone();
     }
     function agentTick(){
@@ -1146,6 +1218,7 @@ define(['jquery'], function ($) {
       var agent=document.getElementById('rats-browser-agent');
       if(agent&&agent.contains(e.target)){
         var action=e.target.closest('button');if(!action)return;
+        if(action.classList.contains('rats-agent-toggle')&&phoneSkipClick&&e.detail){phoneSkipClick=false;e.preventDefault();return;}
         if(action.classList.contains('rats-agent-phone')){dialerOpen=false;setPhoneExpanded(true,true);dialerDraw();}
         if(action.classList.contains('rats-agent-dialer'))dialerShow();
         if(action.classList.contains('rats-agent-toggle'))setPhoneExpanded(!phoneExpanded,true);
@@ -1239,6 +1312,9 @@ define(['jquery'], function ($) {
         }
         if(!timer)timer=setInterval(function(){if(cardMounted&&document.getElementById(ROOT))syncCard(false);agentTick();dialerTick();drawAgent();},1700);
         if(!wired){document.addEventListener('click',navigateCard,true);document.addEventListener('click',click,false);document.addEventListener('change',changeMode,false);document.addEventListener('input',dialerInput,false);
+          document.addEventListener('pointerdown',phonePointerDown,false);document.addEventListener('pointermove',phonePointerMove,false);
+          document.addEventListener('pointerup',phonePointerEnd,false);document.addEventListener('pointercancel',phonePointerEnd,false);document.addEventListener('lostpointercapture',phonePointerEnd,false);
+          document.addEventListener('keydown',phonePositionKey,false);window.addEventListener('resize',phoneViewportChanged);
           document.addEventListener('pointerdown',unlockOnGesture,true);document.addEventListener('keydown',unlockOnGesture,true);wired=true;}
         autoIdentify();
         setTimeout(function(){syncCard(false);draw();},0);
@@ -1252,6 +1328,8 @@ define(['jquery'], function ($) {
     window.addEventListener('pagehide',function(){
       alive=false;connectionEpoch++;connectingPromise=null;heartbeatInFlight=false;
       if(agentObserver){agentObserver.disconnect();agentObserver=null;}
+      finishPhoneDrag(true);
+      if(phoneSizeObserver){phoneSizeObserver.disconnect();phoneSizeObserver=null;}phoneObservedPanel=null;
       stopRingtone();
       if(ringtoneContext&&ringtoneContext.state==='running')ringtoneContext.suspend().catch(function(){});
       drawAgent();

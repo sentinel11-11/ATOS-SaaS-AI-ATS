@@ -41,6 +41,8 @@
 .rats-agent-fallback button{display:block;border:1px solid #354757;border-radius:7px;cursor:pointer;padding:9px;font-size:12px;font-weight:700}
 .rats-agent-fallback button:focus-visible,.rats-agent-fallback a:focus-visible{outline:2px solid #ff9463;outline-offset:2px}
 .rats-agent-fallback .rats-agent-toggle{display:flex;align-items:center;gap:10px;padding:12px 14px;margin:0;border:0;border-radius:0;background:#101922;color:#f1f4f7;text-align:left}
+.rats-agent-fallback .rats-agent-toggle{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.rats-agent-dragging .rats-agent-toggle{cursor:grabbing}
 .rats-agent-heading{display:flex;flex-direction:column;flex:1;min-width:0}
 .rats-agent-title{font-size:13px;font-weight:700}
 .rats-agent-summary{font-size:11px;font-weight:400;color:#b1bfcb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

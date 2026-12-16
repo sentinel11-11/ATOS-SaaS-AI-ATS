@@ -56,6 +56,7 @@ def widget(widget_base, factory, request, monkeypatch):
     widget["bulk"] = request.param in {"bulk", "bulk_delay", "parallel_amd_bulk"}
     widget["delay"] = 4 if request.param == "bulk_delay" else 0
     widget["navigate"] = request.param == "navigate"
+    widget["drag"] = request.param == "drag"
     widget["amd"] = request.param in {"parallel_amd", "parallel_amd_sessions", "parallel_amd_bulk"}
     widget["incoming"] = request.param == "incoming"
     widget["stale_turn"] = request.param == "stale_turn"
@@ -172,8 +173,8 @@ def test_native_unregistered_browser_fails_before_any_originate(factory, widget,
 
 
 @pytest.mark.parametrize("native_asterisk", ["browser"], indirect=True)
-@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn", "bulk_delay", "navigate", "parallel_amd", "parallel_amd_sessions", "parallel_amd_bulk"], indirect=True,
-                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn", "queue-delay", "same-tab-navigation", "parallel-amd", "parallel-amd-sessions", "parallel-amd-bulk"])
+@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn", "bulk_delay", "navigate", "parallel_amd", "parallel_amd_sessions", "parallel_amd_bulk", "drag"], indirect=True,
+                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn", "queue-delay", "same-tab-navigation", "parallel-amd", "parallel-amd-sessions", "parallel-amd-bulk", "movable-phone"])
 def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_asterisk, turn_server, tmp_path, monkeypatch):
     from ats.api import app
 
@@ -216,7 +217,7 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                                        "bulk": widget["bulk"],
                                        "incoming": widget["incoming"],
                                        "staleTurn": widget["stale_turn"],
-                                       "delaySeconds": widget["delay"], "navigate": widget["navigate"],
+                                       "delaySeconds": widget["delay"], "navigate": widget["navigate"], "drag": widget["drag"],
                                        "serverRingbackReference": bool(os.environ.get("ATS_NATIVE_CALLBACK_DIALPLAN"))}))
     # The Node process opens a TLS proxy and reports its port before launching Chromium.
     output = (tmp_path / "browser.log").open("w")

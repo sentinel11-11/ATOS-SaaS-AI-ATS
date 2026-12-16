@@ -37,9 +37,9 @@ afterEach(() => {
   vi.stubGlobal('fetch', vi.fn(async()=>({ok:true})));
   window.dispatchEvent(new Event('pagehide'));
   if (widget) widget.callbacks.destroy();
-  for (const [event, listener] of listeners.mock.calls) if (['click','change'].includes(event)) document.removeEventListener(event, listener, false);
+  for (const [event, listener] of listeners.mock.calls) if (['click','change','input','pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','keydown'].includes(event)) document.removeEventListener(event, listener, false);
   for (const [event, listener] of listeners.mock.calls) if (['pointerdown','keydown'].includes(event)) document.removeEventListener(event, listener, true);
-  for (const [event, listener] of windowListeners.mock.calls) if (['pagehide','pageshow'].includes(event)) window.removeEventListener(event, listener);
+  for (const [event, listener] of windowListeners.mock.calls) if (['pagehide','pageshow','resize'].includes(event)) window.removeEventListener(event, listener);
   vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.innerHTML = '';
   delete window.RATSJsSIP;
   delete window.RATSPhoneWidget;
