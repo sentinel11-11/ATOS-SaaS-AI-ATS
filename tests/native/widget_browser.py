@@ -5,12 +5,16 @@ Requires Docker, Chromium and Node Playwright. Only the amoCRM SDK/data are fixt
 the shipped widget, API, JWT authentication, SQL, workers, SIP and media are real.
 """
 
+import io
 import json
+import math
 import os
 import runpy
 import subprocess
 import threading
 import time
+import wave
+from array import array
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -53,7 +57,8 @@ def widget(widget_base, factory, request, monkeypatch):
     widget["parallel"] = request.param in {"parallel", "parallel_amd_sessions"}
     widget["disconnect"] = request.param == "disconnect"
     widget["ringback"] = request.param == "ringback"
-    widget["bulk"] = request.param in {"bulk", "bulk_delay", "parallel_amd_bulk"}
+    widget["bulk"] = request.param in {"bulk", "bulk_delay", "parallel_amd_bulk", "bulk_silent"}
+    widget["silent_customer"] = request.param == "bulk_silent"
     widget["delay"] = 4 if request.param == "bulk_delay" else 0
     widget["navigate"] = request.param == "navigate"
     widget["drag"] = request.param == "drag"
@@ -179,12 +184,20 @@ def test_native_unregistered_browser_fails_before_any_originate(factory, widget,
 
 
 @pytest.mark.parametrize("native_asterisk", ["browser"], indirect=True)
-@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn", "bulk_delay", "navigate", "parallel_amd", "parallel_amd_sessions", "parallel_amd_bulk", "drag"], indirect=True,
-                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn", "queue-delay", "same-tab-navigation", "parallel-amd", "parallel-amd-sessions", "parallel-amd-bulk", "movable-phone"])
+@pytest.mark.parametrize("widget", [False, True, "parallel", "disconnect", "ringback", "bulk", "incoming", "stale_turn", "bulk_delay", "navigate", "parallel_amd", "parallel_amd_sessions", "parallel_amd_bulk", "drag", "bulk_silent"], indirect=True,
+                         ids=["self", "other-responsible", "shared-account", "close-participant", "ringback-to-voice", "sequential-queue", "incoming-return", "expired-turn", "queue-delay", "same-tab-navigation", "parallel-amd", "parallel-amd-sessions", "parallel-amd-bulk", "movable-phone", "queue-silent-carrier"])
 def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_asterisk, turn_server, tmp_path, monkeypatch):
     from ats.api import app
 
     root = Path(__file__).parents[2]
+    if widget["bulk"]:
+        monkeypatch.setenv("ATS_AMI_RECORD_CALLS", "true")
+        # A known microphone tone identifies the operator in the server WAV,
+        # independently of the two different customer tones and local ringback.
+        with wave.open(str(tmp_path / "microphone.wav"), "wb") as output:
+            output.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            output.writeframes(array("h", (int(12000 * math.sin(2 * math.pi * 1700 * i / 48000))
+                                          for i in range(48000))).tobytes())
     if widget["amd"]:
         for key, value in {"ATS_AMI_AMD_ENABLED": "true", "ATS_AMI_AMD_TOTAL_ANALYSIS_MS": "5000",
                            "ATS_AMI_AMD_GREETING_MS": "10000", "ATS_AMI_AMD_MAX_WORD_MS": "10000"}.items():
@@ -325,6 +338,31 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
         assert len(peer["invites"]) == (2 if widget["parallel"] or widget["bulk"] else 1)
         assert all(row["role"] == "customer" for row in peer["invites"])
         assert peer["rtp_packets"] > 5
+        if widget["bulk"]:
+            for index, checked in enumerate(attempts):
+                path = f"/var/spool/asterisk/monitor/ats-beta/{checked.id}.wav"
+                recording = subprocess.check_output(["docker", "exec", native_asterisk, "cat", path])
+                with wave.open(io.BytesIO(recording), "rb") as audio:
+                    assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 8000)
+                    samples = array("h", audio.readframes(audio.getnframes()))
+                assert len(samples) >= 6000
+                energy = sum(value * value for value in samples)
+                fractions = {}
+                for frequency in (425, 500, 1000, 1700):
+                    coefficient = 2 * math.cos(2 * math.pi * frequency / 8000)
+                    previous = older = 0
+                    for value in samples:
+                        current = value + coefficient * previous - older
+                        older, previous = previous, current
+                    power = previous * previous + older * older - coefficient * previous * older
+                    fractions[frequency] = 2 * power / (len(samples) * energy)
+                print("server recording tone fractions", index, fractions)
+                assert fractions[1700] > .01, fractions  # Operator captured on both calls.
+                customer, other = (500, 1000) if checked.phone == "+79990000101" else (1000, 500)
+                silent = checked.phone == "+79990000101" and widget["silent_customer"]
+                assert (fractions[customer] < .01 if silent else fractions[customer] > .07), fractions
+                assert fractions[other] < .01, fractions  # No audio leaks from the previous call.
+                assert fractions[425] < .01, fractions  # Browser ringback never enters the WAV directly.
         if widget["amd"]:
             for _ in range(30):
                 remaining = worker.driver("multicom_ami", widget["tenant_id"]).channels()

@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.8.0';
+    var VERSION = '5.8.1';
     var ROOT = 'rats-widget-root';
     var alive = false;
     var wired = false;
@@ -546,17 +546,23 @@ define(['jquery'], function ($) {
       }
     }
     function signalMediaReady() {
-      if (mediaReadySent || !receiveCall || !localStream || !localStream.active || !mediaConnection) return;
+      if (!alive || !sipSession || mediaReadySent || !receiveCall || !localStream || !localStream.active || !mediaConnection) return;
       if (mediaConnection.connectionState !== 'connected') return;
+      var session=sipSession,pc=mediaConnection,id=receiveCall.call_id,epoch=connectionEpoch;
       mediaReadySent = true;
-      api('/calls/'+encodeURIComponent(receiveCall.call_id)+'/ready','POST',{session_id:agentId,token:receiveCall.operator_call_token})
-        .catch(function(e){mediaReadySent=false;setError(serverError(e));});
+      api('/calls/'+encodeURIComponent(id)+'/ready','POST',{session_id:agentId,token:receiveCall.operator_call_token})
+        .catch(function(e){
+          // A slow response for the finished call must not reset its successor.
+          if(!alive||epoch!==connectionEpoch||sipSession!==session||mediaConnection!==pc||!receiveCall||receiveCall.call_id!==id)return;
+          mediaReadySent=false;setError(serverError(e));
+        });
     }
     function sessionAttach(session, isIncoming) {
       sipSession=session; sipIncoming=!!isIncoming; playbackBlocked=false; remoteAudioReceived=false; mediaProbeInFlight=false; draw();
       var authoritativeConnection=null;
       function bind(pc,fromEvent) {
-        if(!pc)return;
+        // Queued events from an old RTCSession cannot own the current media.
+        if(!alive||sipSession!==session||!pc)return;
         if(fromEvent)authoritativeConnection=pc;
         if(fromEvent||!authoritativeConnection)mediaConnection=pc;
         if(boundConnections.has(pc))return;
@@ -566,13 +572,14 @@ define(['jquery'], function ($) {
           ensureAudio().srcObject = track.streams && track.streams[0] || new MediaStream([track.track]);
           playRemoteAudio();
         });
-        pc.addEventListener('connectionstatechange',signalMediaReady);
-        pc.addEventListener('iceconnectionstatechange',signalMediaReady);
-        signalMediaReady();
+        function mediaChanged(){if(alive&&sipSession===session&&pc===mediaConnection)signalMediaReady();}
+        pc.addEventListener('connectionstatechange',mediaChanged);
+        pc.addEventListener('iceconnectionstatechange',mediaChanged);
+        mediaChanged();
       }
       session.on('peerconnection', function(e){bind(e.peerconnection,true);});
       bind(session.connection);
-      session.on('confirmed',function(){sipIncoming=false;incomingAutoAnswer=false;callingStatus(true);agentStatus='Браузер подключён. Ожидаем клиента';drawAgent();bind(session.connection);});
+      session.on('confirmed',function(){if(!alive||sipSession!==session)return;sipIncoming=false;incomingAutoAnswer=false;callingStatus(true);agentStatus='Браузер подключён. Ожидаем клиента';drawAgent();bind(session.connection);});
       function finish(){if(sipSession!==session)return;sipSession=null;sipIncoming=false;mediaConnection=null;mediaReadySent=false;
         playbackBlocked=false;remoteAudioReceived=false;mediaProbeInFlight=false;if(remoteAudio)remoteAudio.srcObject=null;
         if(receiveCall)endedBrowserCallId=receiveCall.call_id;

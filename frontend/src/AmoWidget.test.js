@@ -349,8 +349,8 @@ it('rejects an unrelated SIP invite and waits for the real bridge before showing
   expect(document.querySelector('.rats-agent-hangup').hidden).toBe(false);
 });
 
-function receivingPhone({area='dashboard', rejectInvite=false, blockedSound=false, name='Incoming client', contact=123}={}) {
-  let ua, state='ringing_operator';
+function receivingPhone({area='dashboard', rejectInvite=false, blockedSound=false, name='Incoming client', contact=123, ready}={}) {
+  let ua, state='ringing_operator', callId='incoming-call';
   const oscillators=[], contexts=[];
   class Audio {
     constructor(){this.state='suspended';this.currentTime=0;this.destination={};this.events={};contexts.push(this);}
@@ -373,29 +373,85 @@ function receivingPhone({area='dashboard', rejectInvite=false, blockedSound=fals
   const stream={active:true,getTracks:()=>[{stop:vi.fn()}]};
   const mic=vi.fn(async()=>stream);
   Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:mic}});
-  const call=()=>({call_id:'incoming-call',state,operator_call_token:'a'.repeat(48),is_participant:true,
+  const call=()=>({call_id:callId,state,operator_call_token:'a'.repeat(48),is_participant:true,
     context:{contact_id:contact,contact_name:name,phone:'+79990000101'}});
   const signed=mount(options=>{
     const path=pathOf(options);
     if(path.endsWith('/me'))return {...identity,browser_available:true};
     if(path.endsWith('/webrtc/config'))return {ready:true,wss_url:'wss://ats.example.invalid/ws',sip_uri:'sip:manager@ats.example.invalid',sip_password:'fixture'};
     if(path.endsWith('/agent/invite')&&rejectInvite)throw {status:403};
+    if(path.endsWith('/ready')&&ready)return ready(options);
     if(path.endsWith('/hangup')){state='failed';return {ok:true};}
-    if(path.endsWith('/agent/invite')||path.endsWith('/calls/incoming-call'))return call();
+    if(path.endsWith('/agent/invite')||path.endsWith('/calls/'+callId))return call();
     return {ok:true};
   },identity,area);
-  const events={};
-  const pcEvents={};
-  let mediaSources=[];
-  const session={connection:{connectionState:'new',addEventListener:(name,fn)=>{pcEvents[name]=fn;},
-    getReceivers:()=>[{track:{kind:'audio'},getSynchronizationSources:()=>mediaSources}]},
-    on:(name,fn)=>{(events[name]??=[]).push(fn);},answer:vi.fn(),
-    terminate:vi.fn(()=>{events.ended?.forEach(fn=>fn());})};
-  return {signed,session,mic,contexts,oscillators,
-    invite:()=>ua.events.newRTCSession({originator:'remote',session,request:{getHeader:()=> 'a'.repeat(48)}}),
-    remoteTrack:()=>{mediaSources=[{source:1}];pcEvents.track({streams:[{getTracks:()=>[]}]} );},
-    emit:name=>events[name]?.forEach(fn=>fn()),setState:value=>{state=value;},ua:()=>ua};
+  function makeSession(){
+    const events={},pcEvents={};let mediaSources=[];
+    const session={connection:{connectionState:'new',addEventListener:(name,fn)=>{pcEvents[name]=fn;},
+      getReceivers:()=>[{track:{kind:'audio'},getSynchronizationSources:()=>mediaSources}]},
+      on:(name,fn)=>{(events[name]??=[]).push(fn);},answer:vi.fn(),
+      terminate:vi.fn(()=>{events.ended?.forEach(fn=>fn());})};
+    return {session,pcEvents,emit:(name,value)=>events[name]?.forEach(fn=>fn(value)),
+      remoteTrack:(stream={getTracks:()=>[]})=>{mediaSources=[{source:1}];pcEvents.track({streams:[stream]});}};
+  }
+  const first=makeSession();let current=first;
+  return {signed,...first,mic,contexts,oscillators,
+    invite:()=>ua.events.newRTCSession({originator:'remote',session:current.session,request:{getHeader:()=> 'a'.repeat(48)}}),
+    nextCall:id=>{callId=id;state='ringing_operator';current=makeSession();return current;},
+    setState:value=>{state=value;},ua:()=>ua};
 }
+
+it.each(['peerconnection','confirmed'])('ignores a late %s from the previous call before authorizing the next customer', async(event)=>{
+  vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
+  const phone=receivingPhone();await flush();phone.invite();await flush();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  phone.session.connection.connectionState='connected';phone.emit('confirmed');phone.pcEvents.connectionstatechange();
+  phone.setState('ended');phone.emit('ended');await vi.advanceTimersByTimeAsync(1800);
+  const second=phone.nextCall('second-call');phone.invite();await flush();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  expect(second.session.answer).toHaveBeenCalledOnce();
+  second.emit('confirmed');
+  phone.emit(event,{peerconnection:phone.session.connection});phone.pcEvents.connectionstatechange();await flush();
+  const readyCalls=()=>phone.signed.mock.calls.filter(([o])=>pathOf(o).endsWith('/calls/second-call/ready'));
+  expect(readyCalls()).toHaveLength(0);
+  second.session.connection.connectionState='connected';second.pcEvents.connectionstatechange();
+  const stream={getTracks:()=>[]};second.remoteTrack(stream);await flush();
+  expect(document.querySelector('audio').srcObject).toBe(stream);
+  expect(readyCalls()).toHaveLength(1);
+  phone.pcEvents.connectionstatechange();phone.emit('failed');await flush();
+  expect(document.querySelector('audio').srcObject).toBe(stream);
+});
+
+it('keeps a failed readiness response from a finished call out of the following call', async()=>{
+  let rejectOld;
+  const phone=receivingPhone({ready:options=>pathOf(options).endsWith('/calls/incoming-call/ready')?
+    new Promise((_resolve,reject)=>{rejectOld=reject;}):{ok:true}});
+  await flush();phone.invite();await flush();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  phone.session.connection.connectionState='connected';phone.emit('confirmed');phone.pcEvents.connectionstatechange();await flush();
+  expect(rejectOld).toBeTypeOf('function');
+  phone.setState('ended');phone.emit('ended');await vi.advanceTimersByTimeAsync(1800);
+  const second=phone.nextCall('second-call');phone.invite();await flush();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  second.session.connection.connectionState='connected';second.emit('confirmed');second.pcEvents.connectionstatechange();await flush();
+  rejectOld({status:409,responseJSON:{error:{code:'call_not_ready'}}});await flush();
+  await vi.advanceTimersByTimeAsync(1800);
+  expect(phone.signed.mock.calls.filter(([o])=>pathOf(o).endsWith('/calls/second-call/ready'))).toHaveLength(1);
+  expect(document.querySelector('.rats-agent-status').textContent).not.toContain('call_not_ready');
+});
+
+it('still retries readiness when the current call receives a temporary API error', async()=>{
+  let requests=0;
+  const phone=receivingPhone({ready:()=>{if(++requests===1)throw {status:502};return {ok:true};}});
+  await flush();phone.invite();await flush();
+  document.querySelector('.rats-agent-answer').click();await flush();
+  phone.session.connection.connectionState='connected';phone.pcEvents.connectionstatechange();await flush();
+  expect(requests).toBe(1);
+  await vi.advanceTimersByTimeAsync(1800);
+  expect(requests).toBe(2);
+  await vi.advanceTimersByTimeAsync(1800);
+  expect(requests).toBe(2);
+});
 
 it('reveals blocked conversation audio and keeps recovery visible through polling and collapse', async()=>{
   const play=vi.spyOn(HTMLMediaElement.prototype,'play').mockRejectedValue(new DOMException('Blocked','NotAllowedError'));

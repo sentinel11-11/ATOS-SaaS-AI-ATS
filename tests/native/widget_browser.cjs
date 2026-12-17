@@ -30,7 +30,7 @@ server.on('upgrade',(req,socket,head)=>{
   while(!fs.existsSync(path.join(cfg.folder,'token.txt')))await new Promise(r=>setTimeout(r,20));
   while(!fs.existsSync(path.join(cfg.folder,'recipient-token.txt')))await new Promise(r=>setTimeout(r,20));
   const token=fs.readFileSync(path.join(cfg.folder,'token.txt'),'utf8');
-  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(fs.existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),headless:true,args:['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--ignore-certificate-errors','--disable-features=LocalNetworkAccessChecks','--autoplay-policy=no-user-gesture-required']});
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(fs.existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),headless:true,args:['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--ignore-certificate-errors','--disable-features=LocalNetworkAccessChecks','--autoplay-policy=no-user-gesture-required',...(cfg.bulk?['--use-file-for-fake-audio-capture='+path.join(cfg.folder,'microphone.wav')]:[])]});
   try{
     async function setup(token,receiver=false){
     const context=await browser.newContext({ignoreHTTPSErrors:true,permissions:['microphone']});

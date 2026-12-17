@@ -125,6 +125,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
         subprocess.run([
             "docker", "exec", "-d", "-e", f"CALLBACK_PEER_MODE={getattr(request, 'param', 'bridge')}",
             "-e", f"CALLBACK_PEER_ANSWER_DELAY={8 if mode == 'browser' and widget.get('ringback') else 0}",
+            "-e", f"CALLBACK_PEER_SILENT_PHONE={'89990000101' if mode == 'browser' and widget.get('silent_customer') else ''}",
             name, "python3", "/input/sip_peer.py",
         ], check=True)
         time.sleep(0.3)

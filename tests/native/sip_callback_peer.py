@@ -18,6 +18,7 @@ class Peer:
         self.dialogs = {}
         self.mode = os.environ.get("CALLBACK_PEER_MODE", "bridge")
         self.answer_delay = float(os.environ.get("CALLBACK_PEER_ANSWER_DELAY", "0"))
+        self.silent_phone = os.environ.get("CALLBACK_PEER_SILENT_PHONE", "")
         self.lock = threading.RLock()
         self.state = {"mode": self.mode, "invites": [], "media_received": {"operator": False, "customer": False}, "rtp_packets": 0}
 
@@ -75,8 +76,11 @@ class Peer:
             # audio after ringback, rather than merely counting SRTP packets.
             audio = bytes([sample]) * 160
             if role == "customer" and self.mode == "browser":
-                audio = bytes([0xD5, 0xF5, 0xE5, 0x95, 0x85, 0xB5, 0xA5, 0xB5,
-                               0xD5, 0x75, 0x65, 0x15, 0x05, 0x35, 0x25, 0x35]) * 10
+                tone = bytes([0xD5, 0xF5, 0xE5, 0x95, 0x85, 0xB5, 0xA5, 0xB5,
+                              0xD5, 0x75, 0x65, 0x15, 0x05, 0x35, 0x25, 0x35])
+                audio = tone * 10 if dialog["phone"] != "89990001001" else tone[::2] * 20
+                if dialog["phone"] == self.silent_phone:
+                    audio = bytes([0xD5]) * 160
             send(audio)
             if role == "operator" and self.mode == "legacy_dtmf" and elapsed > 1 and not dtmf_sent:
                 event_stamp = timestamp
@@ -149,7 +153,7 @@ class Peer:
                     port = 59000 + 2 * len(self.dialogs)
                     dtmf = re.search(r"a=rtpmap:([0-9]+) telephone-event", data)
                     self.dialogs[ident] = {
-                        "role": role, "port": port, "dtmf": int(dtmf.group(1)) if dtmf else 101,
+                        "phone": phone, "role": role, "port": port, "dtmf": int(dtmf.group(1)) if dtmf else 101,
                         "rtp": (re.search(r"c=IN IP4 ([0-9.]+)", data).group(1),
                                 int(re.search(r"m=audio ([0-9]+)", data).group(1))),
                         "address": address,
