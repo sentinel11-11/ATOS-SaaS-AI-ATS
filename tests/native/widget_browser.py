@@ -84,11 +84,17 @@ def widget(widget_base, factory, request, monkeypatch):
                     124: {**widget["raw_contact"], "id": 124, "name": "Second customer",
                           "custom_fields_values": [{"field_code": "PHONE", "values": [{"value": "+79990001001"}]}]}}
         leads = {101+i: {"id": 101+i, "name": f"Native deal {i+1}", "responsible_user_id": 7654321,
+                        "custom_fields_values": [{"field_id": 501, "values": [{"enum_id": 51, "value": "ндз1"}]}],
                         "pipeline_id": 10, "status_id": 11, "_embedded": {"contacts": [{"id": 123+i, "is_main": True}]}}
                  for i in range(2)}
+        status_field = {"id": 501, "name": "СТАТУС", "type": "select", "enums": [{"id": 51, "value": "ндз1"}]}
 
         class CRM(base_crm):
             def read(self, path, params=None):
+                if path == "/api/v4/leads/custom_fields":
+                    return {"_embedded": {"custom_fields": [status_field]}}
+                if path == "/api/v4/leads/custom_fields/501":
+                    return status_field
                 if path == "/api/v4/leads/pipelines":
                     return {"_embedded": {"pipelines": [{"id": 10, "name": "Native pipeline",
                             "_embedded": {"statuses": [{"id": 11, "name": "Native stage"}]}}]}}

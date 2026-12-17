@@ -31,6 +31,7 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import aliased
 
 from ats import api_calls
@@ -990,13 +991,21 @@ def analytics(
     hour_totals = [sum(item["calls"] for item in heatmap_rows if item["hour"] == hour) for hour in range(24)]
 
     employee_rows = []
+    # CRM snapshots and the local profile can name the same operator differently.
+    # Aggregate by stable identity; keep the latest Cyrillic label when available.
+    employee_name = func.array_agg(aggregate_order_by(
+        func.nullif(func.trim(period.c.operator_name), ""),
+        case((period.c.operator_name.op("~")("[А-Яа-яЁё]"), 2),
+             (func.trim(period.c.operator_name) != "", 1), else_=0).desc(),
+        period.c.started_at.desc(), period.c.id.desc(),
+    ))[1]
     employee_query = select(
-        period.c.operator_id.label("id"), period.c.operator_name.label("name"),
+        period.c.operator_id.label("id"), employee_name.label("name"),
         func.count().label("calls"), func.count().filter(success).label("successful"),
         func.count().filter(success & (direction_expr == "in")).label("incoming_successful"),
         func.count().filter(success & (direction_expr == "out")).label("outgoing_successful"),
         func.coalesce(func.sum(period.c.duration_sec), 0).label("duration_seconds"),
-    ).where(period.c.operator_id != "").group_by(period.c.operator_id, period.c.operator_name).order_by(func.count().desc())
+    ).where(period.c.operator_id != "").group_by(period.c.operator_id).order_by(func.count().desc(), period.c.operator_id)
     for rank, row in enumerate(db.execute(employee_query), 1):
         count, seconds = int(row.calls), int(row.duration_seconds)
         employee_rows.append({

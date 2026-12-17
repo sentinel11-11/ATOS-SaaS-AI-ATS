@@ -25,6 +25,7 @@ from ats.models import (
     QueueEntry,
     Recording,
     User,
+    WidgetCall,
 )
 
 BASE = "/api/v2"
@@ -456,3 +457,61 @@ def test_multiple_recordings_choose_latest_without_multiplying_calls_or_answer_r
     assert report["summary"]["total"] == 11
     assert report["pool_summary"]["network_answers"] == 5
     assert report["pool_summary"]["answer_rate"] == 62.5
+
+
+def test_employee_report_combines_crm_and_local_names_for_one_identity(logged, history, factory):
+    with factory.begin() as db:
+        operator = db.get(Operator, UUID(history['operator']))
+        operator.name = 'Rinat'
+    baseline = logged.get(BASE+'/analytics', params=PERIOD).json()
+    expected = baseline['by_employee'][0]
+    with factory.begin() as db:
+        db.add(WidgetCall(tenant_id=history['tenant'], operator_id=UUID(history['operator']),
+            campaign_id=UUID(history['campaign']), client_request_id=uuid4(), request_hash='fixture',
+            mode='browser', operator_token='synthetic-token', expires_at=WHEN+timedelta(days=1),
+            crm_context={'responsible_name': 'Ринат'}))
+    report = logged.get(BASE+'/analytics', params=PERIOD).json()
+    assert len(report['by_employee']) == 1
+    employee = report['by_employee'][0]
+    assert employee['id'] == history['operator'] and employee['name'] == 'Ринат'
+    for key in ('calls', 'total_successful', 'incoming_successful', 'outgoing_successful',
+                'duration_seconds', 'average_duration_seconds', 'calls_per_day', 'calls_per_hour', 'load_percent'):
+        assert employee[key] == expected[key]
+    assert report['employee_average'] == baseline['employee_average']
+    assert report['summary'] == baseline['summary']
+    for suffix in ('csv', 'xlsx'):
+        response = logged.get(BASE+f'/export/analytics.{suffix}', params=PERIOD)
+        assert response.status_code == 200
+        if suffix == 'csv':
+            assert 'Ринат' in response.text and 'Rinat' not in response.text
+        else:
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                contents = ''.join(archive.read(name).decode() for name in archive.namelist() if name.endswith('.xml'))
+                assert 'Ринат' in contents and 'Rinat' not in contents
+
+
+def test_employee_report_does_not_merge_different_ids_with_the_same_name(logged, history, factory):
+    with factory.begin() as db:
+        original = db.get(Operator, UUID(history['operator']))
+        original.name = 'Ринат'
+        user = User(tenant_id=history['tenant'], login='different-rinat', role='operator', password_hash='fixture')
+        db.add(user)
+        db.flush()
+        other = Operator(tenant_id=history['tenant'], user_id=user.id, name='Ринат', extension='712')
+        db.add(other)
+        db.flush()
+        queue = db.query(QueueEntry).filter(QueueEntry.attempt_id == UUID(history['ids'][0])).one()
+        queue.operator_id = other.id
+        other_id = str(other.id)
+    report = logged.get(BASE+'/analytics', params=PERIOD).json()
+    assert {row['id'] for row in report['by_employee']} == {history['operator'], other_id}
+    assert {row['name'] for row in report['by_employee']} == {'Ринат'}
+    assert sum(row['calls'] for row in report['by_employee']) == 11
+
+
+def test_employee_report_retains_an_operator_with_only_a_latin_name(logged, history, factory):
+    with factory.begin() as db:
+        db.get(Operator, UUID(history['operator'])).name = 'Rinat'
+    report = logged.get(BASE+'/analytics', params=PERIOD).json()
+    assert len(report['by_employee']) == 1
+    assert report['by_employee'][0]['name'] == 'Rinat' and report['by_employee'][0]['calls'] == 11

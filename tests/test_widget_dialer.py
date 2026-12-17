@@ -42,7 +42,7 @@ def dialer(widget, browser_agent, monkeypatch, factory):
         'pipeline_id': 10 if i <= 5 else 20, 'status_id': 11 if i <= 5 else 21,
         '_embedded': {'contacts': [{'id': 1000+i, 'is_main': True}]}} for i in range(1, 13)}
     data = {'contacts': contacts, 'leads': leads, 'reads': [], 'barrier': None, 'error': None, 'ignore_filters': False,
-            'on_lead_read': None, 'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
+            'on_lead_read': None, 'card_fields': [], 'field_page_size': 250, 'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
                 '_embedded': {'statuses': [{'id': pid+1, 'name': f'Stage {pid+1}'}]}} for pid in (10, 20)]}
 
     class CRM(AmoCRM):
@@ -55,6 +55,17 @@ def dialer(widget, browser_agent, monkeypatch, factory):
                 raise data['error']
             if path == '/api/v4/leads/pipelines':
                 return {'_embedded': {'pipelines': data['pipelines']}}
+            if path == '/api/v4/leads/custom_fields':
+                offset = (int(params['page'])-1)*data['field_page_size']
+                fields = data['card_fields'][offset:offset+data['field_page_size']]
+                return {'_embedded': {'custom_fields': fields},
+                        '_links': {'next': {'href': 'https://untrusted.invalid/next'}}
+                        if len(data['card_fields']) > offset+data['field_page_size'] else {}}
+            if path.startswith('/api/v4/leads/custom_fields/'):
+                for field in data['card_fields']:
+                    if field['id'] == int(path.rsplit('/', 1)[-1]):
+                        return field
+                raise Rejected('crm_read_http_404')
             if path in ('/api/v4/leads', '/api/v4/contacts'):
                 source = leads if path.endswith('leads') else contacts
                 ids = {int(value) for key, value in (params or {}).items() if key.startswith('filter[id]')}
@@ -63,6 +74,12 @@ def dialer(widget, browser_agent, monkeypatch, factory):
                     rows = [row for row in rows if row['pipeline_id'] == params['filter[statuses][0][pipeline_id]']
                             and row['status_id'] == params['filter[statuses][0][status_id]']
                             and row['responsible_user_id'] == params['filter[responsible_user_id][0]']]
+                    for key, value in params.items():
+                        if key.startswith('filter[custom_fields_values]'):
+                            field_id = int(key.split('[')[2].rstrip(']'))
+                            rows = [row for row in rows if any(field.get('field_id') == field_id
+                                and any(item.get('enum_id') == value for item in field.get('values') or [])
+                                for field in row.get('custom_fields_values') or [])]
                 if path.endswith('leads') and params and 'filter[statuses][0][pipeline_id]' in params:
                     rows.sort(key=lambda row: row['id'], reverse=params.get('order[id]') == 'desc')
                     offset = (int(params.get('page', 1))-1)*int(params['limit'])
@@ -516,3 +533,90 @@ def test_pipeline_stages_follow_their_own_order_and_hidden_unsorted_is_not_a_sta
     dialer['data']['pipelines'][1].pop('is_unsorted_on')
     without_flag = request(dialer, 'get', '/pipelines')['pipelines']
     assert [row['id'] for row in without_flag[0]['statuses']] == [11, 12, 13]
+
+
+@pytest.fixture
+def card_status_data(dialer):
+    dialer['data']['card_fields'] = [
+        {'id': 501, 'name': 'СТАТУС', 'type': 'select', 'enums': [
+            {'id': 51, 'value': 'ндз1', 'sort': 20}, {'id': 52, 'value': 'лид', 'sort': 10}]},
+        {'id': 502, 'name': 'Статус КЦ', 'type': 'multiselect', 'enums': [
+            {'id': 61, 'value': 'ндз1', 'sort': 10}, {'id': 62, 'value': 'отказ', 'sort': 20}]},
+        {'id': 503, 'name': 'Маршрут', 'type': 'select', 'enums': [{'id': 71, 'value': 'ндз1'}]},
+        {'id': 504, 'name': 'Статус комментарий', 'type': 'text'},
+        {'id': 505, 'name': 'Статус старый', 'type': 'select', 'is_deleted': True},
+    ]
+    for index in range(1, 13):
+        dialer['leads'][2000+index]['custom_fields_values'] = [
+            {'field_id': 501, 'values': [{'enum_id': 51 if index % 2 else 52, 'value': 'same text'}]},
+            {'field_id': 502, 'values': [{'enum_id': 61}, {'enum_id': 62}]},
+        ]
+    return dialer
+
+
+def test_card_status_metadata_uses_current_account_fields_and_all_pages(card_status_data):
+    dialer = card_status_data
+    dialer['data']['field_page_size'] = 1
+    response = dialer['client'].get(BASE+'/card-statuses', headers=dialer['headers'])
+    assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+    assert response.json()['fields'] == [
+        {'id': 501, 'name': 'СТАТУС', 'values': [{'id': 52, 'name': 'лид'}, {'id': 51, 'name': 'ндз1'}]},
+        {'id': 502, 'name': 'Статус КЦ', 'values': [{'id': 61, 'name': 'ндз1'}, {'id': 62, 'name': 'отказ'}]},
+    ]
+    assert [params['page'] for path, params in dialer['reads'] if path == '/api/v4/leads/custom_fields'] == [1, 2, 3, 4, 5]
+    # The next link is not followed; metadata changes are read from this CRM.
+    dialer['data']['card_fields'][0]['enums'][0]['value'] = 'ндз2'
+    assert request(dialer, 'get', '/card-statuses')['fields'][0]['values'][1]['name'] == 'ндз2'
+
+
+def test_card_status_is_combined_with_own_pipeline_stage_and_pagination(card_status_data):
+    dialer = card_status_data
+    first = request(dialer, 'get', '/deals?pipeline_id=10&status_id=11&card_status_field_id=501&card_status_value_id=51&limit=2')
+    assert [row['lead_id'] for row in first['items']] == [2005, 2003] and first['has_more']
+    second = request(dialer, 'get', '/deals?pipeline_id=10&status_id=11&card_status_field_id=501&card_status_value_id=51&limit=2&page=2')
+    assert [row['lead_id'] for row in second['items']] == [2001] and not second['has_more']
+    params = next(params for path, params in dialer['reads'] if path == '/api/v4/leads')
+    assert params['filter[custom_fields_values][501][0]'] == 51
+    assert params['filter[statuses][0][status_id]'] == 11
+    assert params['filter[responsible_user_id][0]'] == dialer['claims']['user_id']
+    assert [row['lead_id'] for row in request(dialer, 'get', '/deals?pipeline_id=10&status_id=11')['items']] == [2005, 2004, 2003, 2002, 2001]
+
+
+def test_status_filter_rechecks_provider_results_without_matching_labels(card_status_data):
+    dialer = card_status_data
+    dialer['data']['ignore_filters'] = True
+    dialer['leads'][2001]['responsible_user_id'] = 9999
+    dialer['leads'][2003]['custom_fields_values'] = [{'field_id': 501, 'values': [{'enum_id': 52, 'value': 'ндз1'}]}]
+    result = request(dialer, 'get', '/deals?pipeline_id=10&status_id=11&card_status_field_id=501&card_status_value_id=51')
+    assert [row['lead_id'] for row in result['items']] == [2005]
+
+
+def test_status_filter_matches_any_selected_multiselect_value(card_status_data):
+    result = request(card_status_data, 'get', '/deals?pipeline_id=10&status_id=11&card_status_field_id=502&card_status_value_id=62')
+    assert len(result['items']) == 5
+
+
+@pytest.mark.parametrize('query', [
+    'card_status_field_id=501', 'card_status_value_id=51',
+    'card_status_field_id=0&card_status_value_id=51', 'card_status_field_id=501&card_status_value_id=-1',
+    'card_status_field_id=bad&card_status_value_id=51',
+])
+def test_incomplete_or_invalid_card_status_filters_are_rejected(card_status_data, query):
+    request(card_status_data, 'get', '/deals?pipeline_id=10&status_id=11&'+query, expected=422)
+    assert not any(path == '/api/v4/leads' for path, _ in card_status_data['reads'])
+
+
+@pytest.mark.parametrize('field,value', [(501, 999), (501, 61), (503, 71), (504, 51), (505, 51), (999, 51)])
+def test_changed_unknown_or_wrong_field_status_never_becomes_an_unfiltered_list(card_status_data, field, value):
+    result = request(card_status_data, 'get', f'/deals?pipeline_id=10&status_id=11&card_status_field_id={field}&card_status_value_id={value}', expected=409)
+    assert result['error'] == 'card_status_filter_changed'
+    assert not any(path == '/api/v4/leads' for path, _ in card_status_data['reads'])
+
+
+def test_card_status_filter_does_not_change_the_active_queue(card_status_data):
+    dialer = card_status_data
+    current = batch(dialer, start=True)
+    call_id = advance(dialer, current)['current_call']['call_id']
+    assert request(dialer, 'get', '/deals?pipeline_id=20&status_id=21&card_status_field_id=501&card_status_value_id=52')['items']
+    retained = request(dialer, 'get')['batch']
+    assert retained['current_call']['call_id'] == call_id and len(retained['items']) == 3

@@ -210,6 +210,39 @@ def candidate(lead, contact):
             "phone": phones[0] if phones else "", "phones": phones}
 
 
+def card_status_field(raw):
+    """The card's custom status is separate from the pipeline's system stage."""
+    if (raw.get("type") not in {"select", "multiselect"} or "статус" not in str(raw.get("name") or "").casefold()
+        or raw.get("is_deleted") or raw.get("is_archive") or not raw.get("id")):
+        return None
+    return {"id": int(raw["id"]), "name": str(raw["name"])[:120],
+            "values": [{"id": int(value["id"]), "name": str(value.get("value") or "")[:120]}
+                       for value in sorted(raw.get("enums") or [], key=lambda value: (int(value.get("sort") or 0), int(value["id"])))
+                       if int(value["id"]) > 0]}
+
+
+@router.get("/card-statuses")
+def card_statuses(response: Response, auth=Depends(widget_principal), db=Depends(session)):
+    response.headers["Cache-Control"] = "no-store"
+    fields = []
+    with crm_connection(db, auth) as crm:
+        for page in range(1, 21):
+            result = crm.read("/api/v4/leads/custom_fields", {"limit": 250, "page": page})
+            for raw in result.get("_embedded", {}).get("custom_fields", []):
+                field = card_status_field(raw)
+                if field:
+                    fields.append(field)
+            if not result.get("_links", {}).get("next"):
+                return {"ok": True, "fields": fields}
+        raise Rejected("crm_custom_fields_page_limit")
+
+
+def has_card_status(lead, field_id, value_id):
+    return any(str(field.get("field_id")) == str(field_id)
+               and any(str(value.get("enum_id")) == str(value_id) for value in field.get("values") or [])
+               for field in lead.get("custom_fields_values") or [])
+
+
 @router.get("/pipelines")
 def pipelines(response: Response, auth=Depends(widget_principal), db=Depends(session)):
     response.headers["Cache-Control"] = "no-store"
@@ -230,15 +263,31 @@ def pipelines(response: Response, auth=Depends(widget_principal), db=Depends(ses
 
 @router.get("/deals")
 def deals(response: Response, pipeline_id: int = Query(gt=0), status_id: int = Query(gt=0), page: int = Query(1, ge=1, le=10000),
-          limit: int = Query(25, ge=1, le=100), auth=Depends(widget_principal), db=Depends(session)):
+          limit: int = Query(25, ge=1, le=100), card_status_field_id: int | None = Query(None, gt=0),
+          card_status_value_id: int | None = Query(None, gt=0), auth=Depends(widget_principal), db=Depends(session)):
     response.headers["Cache-Control"] = "no-store"
+    if (card_status_field_id is None) != (card_status_value_id is None):
+        raise Problem(422, "card_status_filter_incomplete")
     with crm_connection(db, auth) as crm:
-        response = crm.read("/api/v4/leads", {"filter[responsible_user_id][0]": auth.amo_user_id,
+        params = {"filter[responsible_user_id][0]": auth.amo_user_id,
             "filter[statuses][0][pipeline_id]": pipeline_id, "filter[statuses][0][status_id]": status_id,
-            "page": page, "limit": limit, "with": "contacts", "order[id]": "desc"})
+            "page": page, "limit": limit, "with": "contacts", "order[id]": "desc"}
+        if card_status_field_id is not None:
+            try:
+                raw_field = crm.read(f"/api/v4/leads/custom_fields/{card_status_field_id}")
+            except Rejected as exc:
+                if exc.code == "crm_read_http_404":
+                    raise Problem(409, "card_status_filter_changed") from exc
+                raise
+            field = card_status_field(raw_field)
+            if not field or field["id"] != card_status_field_id or card_status_value_id not in {value["id"] for value in field["values"]}:
+                raise Problem(409, "card_status_filter_changed")
+            params[f"filter[custom_fields_values][{card_status_field_id}][0]"] = card_status_value_id
+        response = crm.read("/api/v4/leads", params)
         rows = [row for row in response.get("_embedded", {}).get("leads", [])
                 if int(row.get("responsible_user_id") or 0) == auth.amo_user_id
                 and int(row.get("pipeline_id") or 0) == pipeline_id and int(row.get("status_id") or 0) == status_id
+                and (card_status_field_id is None or has_card_status(row, card_status_field_id, card_status_value_id))
                 and not row.get("is_deleted") and not row.get("deleted_at")]
         rows = sorted(rows, key=lambda row: int(row["id"]), reverse=True)[:limit]
         ids = [int(link["id"]) for row in rows for link in linked_contacts(row)[:10]]

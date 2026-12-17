@@ -39,13 +39,23 @@ const root=path.resolve(__dirname,'../..');
    function request(options){
     const pending=Promise.resolve().then(()=>{
      const url=new URL(options.url),p=url.pathname.replace('/api/v1/amo/widget/v2','');
-     const method=options.type||options.method||'GET';f.requests.push({path:p,method,cache:options.cache});let body={};try{body=JSON.parse(options.data||'{}');}catch{}
+     const method=options.type||options.method||'GET';f.requests.push({path:p,method,cache:options.cache,query:Object.fromEntries(url.searchParams)});let body={};try{body=JSON.parse(options.data||'{}');}catch{}
      if(p==='/me')return {operator_id:'operator',amo_user_id:7654321,operator_name:'Оператор',status:f.active&&!['ended','failed'].includes(f.active.state)?'busy':'free',browser_available:true};
      if(p==='/agent/lease'){f.agent=body.session_id;return {ok:true};}
      if(p==='/webrtc/config')return {ready:true,wss_url:'wss://ats.example.invalid/ws',sip_uri:'sip:manager@ats.example.invalid',sip_password:'fixture'};
      if(p==='/agent/calls')return {ok:true,calls:[]};
      if(p==='/dialer/pipelines'){f.metaReads++;return {ok:true,pipelines:[{id:10,name:'Первая воронка',statuses:[{id:11,name:'Первый этап'}]},{id:20,name:'Вторая воронка',statuses:[{id:21,name:'Второй этап'},...(f.newStage?[{id:22,name:'Новый этап'}]:[])]}]};}
-     if(p==='/dialer/deals'){const first=url.searchParams.get('pipeline_id')==='10'?1:6;const result={ok:true,items:[...(f.extraLead&&first===1?[{...candidate(99),pipeline_id:10,status_id:11,lead_name:'Новая сделка'}]:[]),...Array.from({length:5},(_,i)=>candidate(first+i))],has_more:false};return f.holdDeals?new Promise(resolve=>{f.resolveDeals=()=>resolve(result);}):result;}
+     if(p==='/dialer/card-statuses')return {ok:true,fields:[
+      {id:501,name:'СТАТУС',values:[{id:51,name:'ндз1'},{id:52,name:'ндз2'},{id:53,name:'отказ'},{id:54,name:'лид'}]},
+      {id:502,name:'Статус КЦ',values:[{id:61,name:'ндз1'}]}]};
+     if(p==='/dialer/deals'){
+      const first=url.searchParams.get('pipeline_id')==='10'?1:6;
+      let items=[...(f.extraLead&&first===1?[{...candidate(99),pipeline_id:10,status_id:11,lead_name:'Новая сделка'}]:[]),...Array.from({length:5},(_,i)=>candidate(first+i))];
+      const field=url.searchParams.get('card_status_field_id'),value=url.searchParams.get('card_status_value_id');
+      if(field==='501'&&value)items=items.filter(row=>(row.lead_id%2?51:52)===Number(value));
+      if(field==='502'&&value)items=items.filter(row=>row.lead_id%5===1);
+      const result={ok:true,items,has_more:false};return f.holdDeals?new Promise(resolve=>{f.resolveDeals=()=>resolve(result);}):result;
+     }
      if(p==='/dialer'&&method==='POST'){
       if(!f.batch||['completed','stopped'].includes(f.batch.state))f.batch={id:'batch',operator_id:'operator',amo_user_id:7654321,state:'draft',session_id:null,items:[],reason:'',delay_seconds:body.delay_seconds||0,lastEndedAt:0};
       return snapshot();
@@ -111,6 +121,30 @@ const root=path.resolve(__dirname,'../..');
   assert.ok(emptyBounds.height<=600,'Empty queue should fit its content instead of filling the CRM height');
   fs.mkdirSync(path.join(root,'artifacts'),{recursive:true});
   await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'artifacts/widget-561-compact-empty.png')});
+  assert.equal(await page.locator('.rats-dialer-status-field').inputValue(),'501');
+  await page.locator('.rats-dialer-card-status').selectOption('51');
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===3);
+  assert.equal(await page.evaluate(()=>fixture.requests.filter(row=>row.path==='/dialer/deals').at(-1).query.card_status_field_id),'501');
+  await page.locator('.rats-dialer-status-field').selectOption('502');
+  assert.equal(await page.locator('.rats-dialer-card-status').inputValue(),'');
+  await page.locator('.rats-dialer-card-status').selectOption('61');
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===1);
+  assert.equal(await page.evaluate(()=>fixture.requests.filter(row=>row.path==='/dialer/deals').at(-1).query.card_status_field_id),'502');
+  await page.locator('.rats-dialer-status-field').selectOption('501');
+  await page.locator('.rats-dialer-card-status').selectOption('51');
+  await page.evaluate(()=>{fixture.holdDeals=true;fixture.resolveDeals=null;});
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>typeof fixture.resolveDeals==='function');
+  await page.locator('.rats-dialer-card-status').selectOption('52');
+  await page.evaluate(()=>fixture.holdDeals=false);
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===2);
+  await page.evaluate(()=>fixture.resolveDeals());await page.waitForTimeout(100);
+  assert.equal(await page.locator('.rats-dialer-candidate').count(),2,'Late status response must not replace the new filter');
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'artifacts/widget-580-card-status.png')});
+  await page.locator('.rats-dialer-card-status').selectOption('');
   await page.locator('.rats-dialer-load').click();
   await page.locator('.rats-dialer-candidate').first().waitFor();
   assert.equal(await page.locator('.rats-dialer-candidate').count(),5);
@@ -129,6 +163,7 @@ const root=path.resolve(__dirname,'../..');
   await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline').value===''&&!document.querySelector('.rats-dialer-pipeline').disabled);
   assert.equal(await page.locator('.rats-dialer-stage').inputValue(),'');
   assert.equal(await page.locator('.rats-dialer-limit').inputValue(),'10');
+  assert.equal(await page.locator('.rats-dialer-card-status').inputValue(),'');
   await page.evaluate(()=>{fixture.resolveDeals();fixture.holdDeals=false;});
   await page.waitForTimeout(100);
   assert.equal(await page.locator('.rats-dialer-candidate').count(),0,'Late response must not undo reset');
@@ -230,6 +265,11 @@ const root=path.resolve(__dirname,'../..');
   assert.equal(await page.locator('.rats-dialer-stage option[value="22"]').count(),1,'Reset must refresh CRM stage metadata');
   await page.locator('.rats-dialer-load').click();
   await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===5);
+  await page.locator('.rats-dialer-card-status').selectOption('52');
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===3);
+  assert.equal(await page.evaluate(()=>fixture.active.call_id),currentId);
+  assert.equal(await page.evaluate(()=>fixture.batch.items.length),10);
   await page.locator('.rats-agent-toggle').click();
   assert.equal(await page.locator('#rats-dialer').isVisible(),false);
   assert.equal(await page.locator('#rats-browser-agent').evaluate(el=>el.getBoundingClientRect().width),310);
@@ -242,7 +282,8 @@ const root=path.resolve(__dirname,'../..');
   await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===3);
   assert.equal(await page.locator('.rats-dialer-pipeline').inputValue(),'20');
   assert.equal(await page.locator('.rats-dialer-stage').inputValue(),'21');
-  assert.equal(await page.locator('.rats-dialer-candidate').count(),5);
+  assert.equal(await page.locator('.rats-dialer-candidate').count(),3);
+  assert.equal(await page.locator('.rats-dialer-card-status').inputValue(),'52');
   assert.equal(await page.locator('.rats-dialer-delay').inputValue(),'0');
   await page.waitForFunction(()=>document.querySelector('.rats-agent-current-state')?.textContent==='Разговор');
   const bar=await page.locator('.rats-agent-current-contact').boundingBox();

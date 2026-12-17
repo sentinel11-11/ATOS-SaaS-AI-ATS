@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.7.1';
+    var VERSION = '5.8.0';
     var ROOT = 'rats-widget-root';
     var alive = false;
     var wired = false;
@@ -874,6 +874,7 @@ define(['jquery'], function ($) {
     var dialerPollAt=0,dialerPipelines=[],dialerDeals=[],dialerSelected={},dialerPage=1;
     var dialerPipeline='',dialerStage='',dialerLimit=10,dialerDefaults=true;
     var dialerMetaLoading=false,dialerMetaRequest=0,dialerDealsRequest=0,dialerDealsLoaded=false;
+    var dialerMetaReady=false,dialerStatusFields=[],dialerStatusField='',dialerCardStatus='';
     var dialerHasMore=false,dialerLoading=false,dialerError='',dialerMessage='',dialerSignature='';
     var dialerDelayDraft='0',dialerDelayDirty=false,dialerDelayLocal=false,dialerControlBusy=false,dialerWaitUntil=0;
     var DIALER_STATES={draft:'Готов к запуску',running:'Обзвон идёт',paused:'Пауза',completed:'Обзвон завершён',stopped:'Очередь остановлена'};
@@ -884,7 +885,10 @@ define(['jquery'], function ($) {
       dialer_empty:'Добавьте контакты в очередь',dialer_closed:'Создайте новую очередь',dialer_other_session:'Обзвон открыт в другой вкладке',
       dialer_operator_reserved:'Сначала поставьте массовый обзвон на паузу',dialer_item_started:'Текущий звонок можно завершить в телефоне',
       call_history_unavailable:'История звонка удалена',dialer_delay_invalid:'Укажите паузу целым числом от 0 до 3600 секунд',
-      dialer_delay_active:'Ожидаем окончания паузы между звонками'};
+      dialer_delay_active:'Ожидаем окончания паузы между звонками',
+      card_status_filter_changed:'Поле или варианты статуса изменились в amoCRM. Нажмите «Сбросить параметры» и выберите статус заново.',
+      card_status_filter_incomplete:'Выберите поле и значение статуса карточки',
+      card_status_filter_unavailable:'Обновите сервер ATС для фильтра по статусу карточки'};
     function dialerText(code){return DIALER_REASONS[code]||ERROR_MAP[code]||code||'';}
     function dialerElement(cls){var panel=document.getElementById('rats-dialer');return panel&&panel.querySelector('.'+cls);}
     function dialerLink(url,text){var a=document.createElement('a');a.href=url;a.target='_self';a.className='rats-crm-link';a.textContent=text;return a;}
@@ -923,6 +927,8 @@ define(['jquery'], function ($) {
         '<label>Воронка<select class="rats-dialer-pipeline" aria-label="Воронка обзвона"></select></label>'+
         '<label>Этап<select class="rats-dialer-stage" aria-label="Этап обзвона"></select></label>'+
         '<label>Сделок<input class="rats-dialer-limit" aria-label="Количество сделок" type="number" min="1" max="100" value="10"></label>'+
+        '<label class="rats-dialer-status-field-label" hidden>Поле статуса<select class="rats-dialer-status-field" aria-label="Поле статуса карточки"></select></label>'+
+        '<label class="rats-dialer-card-status-label">Статус карточки<select class="rats-dialer-card-status" aria-label="Статус карточки"></select></label>'+
         '<div class="rats-dialer-filter-actions"><button type="button" class="rats-dialer-load rats-primary">Показать сделки</button><button type="button" class="rats-dialer-reset rats-text" title="Сбросить фильтры, количество и отметки в списке. Очередь сохраняется.">Сбросить параметры</button></div></div>'+
         '<div class="rats-dialer-selection"><div class="rats-dialer-subheading"><strong>Выбор контактов</strong><button type="button" class="rats-dialer-all rats-text">Выбрать показанные</button></div>'+
         '<div class="rats-dialer-candidates"></div><div class="rats-dialer-selection-actions"><button type="button" class="rats-dialer-add rats-primary">Добавить выбранные</button><button type="button" class="rats-dialer-more rats-text" hidden>Следующие сделки</button></div></div>'+
@@ -954,9 +960,11 @@ define(['jquery'], function ($) {
       dialerElement('rats-dialer-pause').disabled=dialerBusy||!running;
       dialerElement('rats-dialer-stop').disabled=dialerBusy||!dialer||closed;
       dialerElement('rats-dialer-new').hidden=!closed;
-      dialerElement('rats-dialer-load').disabled=dialerMetaLoading||dialerLoading||!dialerElement('rats-dialer-pipeline').value||!dialerElement('rats-dialer-stage').value;
+      dialerElement('rats-dialer-load').disabled=dialerMetaLoading||!dialerMetaReady||dialerLoading||!dialerElement('rats-dialer-pipeline').value||!dialerElement('rats-dialer-stage').value;
       dialerElement('rats-dialer-reset').disabled=dialerMetaLoading||dialerBusy;
       ['pipeline','stage','limit'].forEach(function(field){dialerElement('rats-dialer-'+field).disabled=dialerMetaLoading;});
+      dialerElement('rats-dialer-status-field').disabled=dialerMetaLoading||!dialerMetaReady;
+      dialerElement('rats-dialer-card-status').disabled=dialerMetaLoading||!dialerMetaReady||!dialerStatusField;
       dialerElement('rats-dialer-all').disabled=dialerLoading||dialerMetaLoading||!dialerDeals.some(function(row){return !!row.phone;});
       dialerElement('rats-dialer-more').disabled=dialerLoading||dialerMetaLoading;
       panel.querySelectorAll('.rats-dialer-check').forEach(function(input){input.disabled=dialerLoading||dialerMetaLoading||input.getAttribute('data-callable')!=='1';});
@@ -994,6 +1002,7 @@ define(['jquery'], function ($) {
       field.value=dialerPipeline&&dialerPipelines.some(function(row){return String(row.id)===dialerPipeline;})?dialerPipeline:
         dialerDefaults&&dialerPipelines.length?String(dialerPipelines[0].id):'';
       dialerPipeline=field.value;dialerElement('rats-dialer-limit').value=dialerLimit;dialerStages(dialerDefaults);
+      dialerCardStatuses();
       if(dialerPipelines.length)dialerDefaults=false;
     }
     function dialerStages(selectFirst){
@@ -1004,16 +1013,34 @@ define(['jquery'], function ($) {
       field.value=dialerStage&&stages.some(function(row){return String(row.id)===dialerStage;})?dialerStage:selectFirst&&stages.length?String(stages[0].id):'';
       dialerStage=field.value;
     }
+    function dialerCardStatuses(){
+      var field=dialerElement('rats-dialer-status-field');if(!field)return;field.textContent='';
+      dialerOption(field,'','Выберите поле');
+      dialerStatusFields.forEach(function(row){dialerOption(field,String(row.id),row.name);});
+      var exact=dialerStatusFields.find(function(row){return row.name.trim().toLowerCase()==='статус';});
+      var preferred=exact||(dialerStatusFields.length===1?dialerStatusFields[0]:null);
+      field.value=dialerStatusField&&dialerStatusFields.some(function(row){return String(row.id)===dialerStatusField;})?dialerStatusField:preferred?String(preferred.id):'';
+      dialerStatusField=field.value;
+      dialerElement('rats-dialer-status-field-label').hidden=!dialerStatusFields.length||(dialerStatusFields.length===1&&!!exact);
+      var chosen=dialerStatusFields.find(function(row){return String(row.id)===dialerStatusField;}),values=chosen&&chosen.values||[];
+      var status=dialerElement('rats-dialer-card-status');status.textContent='';
+      dialerOption(status,'',chosen?'Все статусы':dialerStatusFields.length?'Сначала выберите поле':'Поле «СТАТУС» не найдено');
+      values.forEach(function(row){dialerOption(status,String(row.id),row.name);});
+      status.value=values.some(function(row){return String(row.id)===dialerCardStatus;})?dialerCardStatus:'';
+      status.title=chosen?'Значение поля «'+chosen.name+'» внутри карточки':'Поле «СТАТУС» внутри карточки';
+      dialerCardStatus=status.value;
+    }
     function dialerMetadata(){
-      if(dialerMetaLoading)return;var request=++dialerMetaRequest;dialerMetaLoading=true;dialerDraw();
-      return dialerApi('/dialer/pipelines','GET').then(function(result){
-        if(request!==dialerMetaRequest)return;dialerPipelines=result.pipelines||[];dialerFilters();
-      }).catch(function(e){if(request===dialerMetaRequest)dialerError=serverError(e);})
+      if(dialerMetaLoading)return;var request=++dialerMetaRequest;dialerMetaLoading=true;dialerMetaReady=false;dialerDraw();
+      var statuses=dialerApi('/dialer/card-statuses','GET').catch(function(e){if(e.status===404)throw{code:'card_status_filter_unavailable'};throw e;});
+      return Promise.all([dialerApi('/dialer/pipelines','GET'),statuses]).then(function(results){
+        if(request!==dialerMetaRequest)return;dialerPipelines=results[0].pipelines||[];dialerStatusFields=results[1].fields||[];dialerMetaReady=true;dialerFilters();
+      }).catch(function(e){if(request===dialerMetaRequest)dialerError=dialerText(e.code)||serverError(e);})
         .finally(function(){if(request===dialerMetaRequest){dialerMetaLoading=false;dialerDraw();}});
     }
     function dialerShow(){
       dialerOpen=true;setPhoneExpanded(true,true);if(dialer&&dialer.state==='running')dialerPicking=false;dialerEnsure();dialerDraw();
-      if(!dialerPipelines.length)dialerMetadata();
+      if(!dialerMetaReady||!dialerPipelines.length)dialerMetadata();
       else if(dialerDealsLoaded&&dialerPicking&&!Object.keys(dialerSelected).length)dialerLoadDeals(false);
       dialerPollAt=0;dialerTick();
     }
@@ -1023,7 +1050,7 @@ define(['jquery'], function ($) {
     }
     function dialerReset(){
       if(dialerBusy||dialerMetaLoading)return;
-      dialerDefaults=false;dialerPipeline='';dialerStage='';dialerLimit=10;dialerPicking=true;
+      dialerDefaults=false;dialerPipeline='';dialerStage='';dialerStatusField='';dialerCardStatus='';dialerLimit=10;dialerPicking=true;
       dialerClearCandidates();dialerFilters();dialerMessage='Параметры сброшены. Очередь и текущий звонок сохранены.';dialerDraw();dialerMetadata();
     }
     function dialerDrawCandidates(){
@@ -1037,13 +1064,15 @@ define(['jquery'], function ($) {
       });dialerDraw();
     }
     function dialerLoadDeals(more){
-      if(dialerLoading||dialerMetaLoading)return;var pipeline=dialerElement('rats-dialer-pipeline').value,stage=dialerElement('rats-dialer-stage').value;
+      if(dialerLoading||dialerMetaLoading||!dialerMetaReady)return;var pipeline=dialerElement('rats-dialer-pipeline').value,stage=dialerElement('rats-dialer-stage').value;
       if(!pipeline||!stage){dialerError='Выберите воронку и этап';dialerDraw();return;}
       var limit=Math.max(1,Math.min(100,parseInt(dialerElement('rats-dialer-limit').value,10)||10)),request=++dialerDealsRequest;
       dialerElement('rats-dialer-limit').value=limit;dialerLimit=limit;dialerPipeline=pipeline;dialerStage=stage;dialerPage=more?dialerPage+1:1;dialerLoading=true;dialerError='';dialerMessage='';dialerDraw();
-      dialerApi('/dialer/deals?pipeline_id='+encodeURIComponent(pipeline)+'&status_id='+encodeURIComponent(stage)+'&limit='+limit+'&page='+dialerPage,'GET')
+      var query='/dialer/deals?pipeline_id='+encodeURIComponent(pipeline)+'&status_id='+encodeURIComponent(stage)+'&limit='+limit+'&page='+dialerPage;
+      if(dialerCardStatus)query+='&card_status_field_id='+encodeURIComponent(dialerStatusField)+'&card_status_value_id='+encodeURIComponent(dialerCardStatus);
+      dialerApi(query,'GET')
         .then(function(result){if(request!==dialerDealsRequest)return;dialerDeals=result.items||[];dialerDealsLoaded=true;dialerHasMore=!!result.has_more;dialerSelected={};dialerDrawCandidates();})
-        .catch(function(e){if(request!==dialerDealsRequest)return;if(more)dialerPage--;dialerError=serverError(e);})
+        .catch(function(e){if(request!==dialerDealsRequest)return;if(more)dialerPage--;dialerError=DIALER_REASONS[e.code]||serverError(e);})
         .finally(function(){if(request===dialerDealsRequest){dialerLoading=false;dialerDraw();}});
     }
     function dialerAdd(){
@@ -1092,7 +1121,11 @@ define(['jquery'], function ($) {
     }
     function dialerTick(){
       if(!alive||!principal||dialerBusy)return;
-      if(dialerOwner!==dialerIdentity()){dialerOwner=dialerIdentity();dialerKnown=false;dialer=null;dialerDelayDraft='0';dialerDelayDirty=false;dialerDelayLocal=false;dialerWaitUntil=0;dialerError='';dialerSignature='';dialerClearCandidates();}
+      if(dialerOwner!==dialerIdentity()){
+        var changed=!!dialerOwner;dialerOwner=dialerIdentity();dialerKnown=false;dialer=null;dialerDelayDraft='0';dialerDelayDirty=false;dialerDelayLocal=false;dialerWaitUntil=0;dialerError='';dialerSignature='';
+        if(changed){dialerMetaRequest++;dialerMetaLoading=false;dialerMetaReady=false;dialerPipelines=[];dialerStatusFields=[];dialerPipeline='';dialerStage='';dialerStatusField='';dialerCardStatus='';dialerDefaults=true;dialerFilters();}
+        dialerClearCandidates();if(changed&&dialerOpen)dialerMetadata();
+      }
       if(dialerKnown&&!dialerOpen&&(!dialer||['completed','stopped'].indexOf(dialer.state)>=0))return;
       if(Date.now()<dialerPollAt)return;dialerPollAt=Date.now()+1700;dialerBusy=true;
       dialerApi('/dialer','GET').then(function(result){
@@ -1256,6 +1289,10 @@ define(['jquery'], function ($) {
       if(t.classList.contains('rats-refresh')){e.preventDefault();delete cardCache[context().key];syncCard(true);}
     }
     function changeMode(e){
+      if(e.target.classList.contains('rats-dialer-status-field')||e.target.classList.contains('rats-dialer-card-status')){
+        if(e.target.classList.contains('rats-dialer-status-field')){dialerStatusField=e.target.value;dialerCardStatus='';dialerCardStatuses();}else dialerCardStatus=e.target.value;
+        dialerClearCandidates();return;
+      }
       if(e.target.classList.contains('rats-dialer-pipeline')||e.target.classList.contains('rats-dialer-stage')||e.target.classList.contains('rats-dialer-limit')){if(e.target.classList.contains('rats-dialer-pipeline')){dialerPipeline=e.target.value;dialerStage='';dialerStages(true);}else if(e.target.classList.contains('rats-dialer-stage'))dialerStage=e.target.value;else dialerLimit=Math.max(1,Math.min(100,parseInt(e.target.value,10)||10));dialerClearCandidates();return;}
       var root=document.getElementById(ROOT);
       if(!root||!root.contains(e.target))return;
