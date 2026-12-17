@@ -124,6 +124,46 @@ if bash /input/update-beta.sh; then exit 1; fi
 test "$(wc -l </tmp/update-events)" = 3
 grep -Fxq 'systemctl start ats-beta-worker@scheduler' /tmp/update-events
 
+# Older schemas without inbound tables passed the successful updates above.
+# Incoming calls and still-live return-call reservations must also block updates.
+psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 <<'SQL'
+DELETE FROM call_attempts;
+CREATE TABLE inbound_calls (status text);
+CREATE TABLE inbound_callbacks (released_at timestamptz, expires_at timestamptz);
+SQL
+for inbound_state in ringing answered accepted connected; do
+  psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 -c "INSERT INTO inbound_calls VALUES ('$inbound_state')"
+  : >/tmp/update-events
+  if bash /input/update-beta.sh; then exit 1; fi
+  test "$(wc -l </tmp/update-events)" = 3
+  grep -Fxq 'systemctl start ats-beta-worker@scheduler' /tmp/update-events
+  psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 -c 'DELETE FROM inbound_calls'
+done
+psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 -c "INSERT INTO inbound_callbacks VALUES (NULL, now()+interval '1 minute')"
+: >/tmp/update-events
+if bash /input/update-beta.sh; then exit 1; fi
+test "$(wc -l </tmp/update-events)" = 3
+psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 -c 'DELETE FROM inbound_callbacks'
+
+# Even if a call's AMI/DB event was missed, a live PBX channel stops the update.
+cat >/usr/bin/asterisk <<'SCRIPT'
+#!/bin/sh
+if test -f /tmp/pbx-error; then exit 1; fi
+if test -f /tmp/pbx-malformed; then echo 'Channel state unknown'; exit 0; fi
+if test -f /tmp/pbx-active; then echo '1 active channels'; else echo '0 active channels'; fi
+SCRIPT
+chmod +x /usr/bin/asterisk
+for pbx_state in active malformed error; do
+  touch "/tmp/pbx-$pbx_state"
+  : >/tmp/update-events
+  if bash /input/update-beta.sh; then exit 1; fi
+  grep -Fxq 'systemctl start ats-beta-worker@scheduler' /tmp/update-events
+  if grep -Fq 'uv repaired' /tmp/update-events; then exit 1; fi
+  if grep -Fq 'systemctl stop ats-beta-api' /tmp/update-events; then exit 1; fi
+  rm "/tmp/pbx-$pbx_state"
+done
+bash /input/update-beta.sh
+
 # A failed database query must also prevent installation.
 psql -U ats-beta -d ats_beta -v ON_ERROR_STOP=1 -c 'DROP TABLE call_attempts'
 : >/tmp/update-events

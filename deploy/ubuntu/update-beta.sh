@@ -15,17 +15,36 @@ units=(ats-beta-api ats-beta-worker@scheduler ats-beta-worker@telephony ats-beta
 scheduler_was_active=0
 systemctl is-active --quiet ats-beta-worker@scheduler && scheduler_was_active=1
 systemctl stop ats-beta-worker@scheduler
-active_attempts_sql="SELECT count(*) FROM call_attempts WHERE status IN ('prepared','dispatching','accepted','answered','unknown')"
+refuse_active_update() {
+  if [[ "$scheduler_was_active" == 1 ]]; then systemctl start ats-beta-worker@scheduler; fi
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+# Old installations can predate incoming journals or return-call reservations.
+# Build one read-only count using only tables present before the migration.
 if ! active_attempts="$(runuser -u ats-beta -- env -i HOME=/var/lib/ats-beta LANG=C.UTF-8 \
   PATH=/usr/bin:/bin psql --no-psqlrc --no-password --host=/var/run/postgresql \
-  --dbname=ats_beta --no-align --tuples-only --set=ON_ERROR_STOP=1 --command="$active_attempts_sql")"; then
+  --dbname=ats_beta --no-align --tuples-only --set=ON_ERROR_STOP=1 <<'SQL'
+SELECT 'SELECT (SELECT count(*) FROM call_attempts WHERE status IN (''prepared'',''dispatching'',''accepted'',''answered'',''unknown''))'
+  || CASE WHEN to_regclass('public.inbound_calls') IS NULL THEN '' ELSE
+    ' + (SELECT count(*) FROM inbound_calls WHERE status IN (''ringing'',''answered'',''accepted'',''connected''))' END
+  || CASE WHEN to_regclass('public.inbound_callbacks') IS NULL THEN '' ELSE
+    ' + (SELECT count(*) FROM inbound_callbacks WHERE released_at IS NULL AND expires_at > now())' END
+\gexec
+SQL
+)"; then
   active_attempts=unavailable
 fi
-printf 'Active or unreconciled beta attempts: %s\n' "$active_attempts"
+printf 'Active or unreconciled beta calls/reservations: %s\n' "$active_attempts"
 if [[ "$active_attempts" != 0 ]]; then
-  if [[ "$scheduler_was_active" == 1 ]]; then systemctl start ats-beta-worker@scheduler; fi
-  echo 'Update requires a confirmed zero count. Check PostgreSQL access and reconcile active beta attempts.' >&2
-  exit 1
+  refuse_active_update 'Update requires a confirmed zero count. Check PostgreSQL and reconcile incoming/outgoing calls before retrying.'
+fi
+if command -v asterisk >/dev/null 2>&1 && systemctl is-active --quiet asterisk; then
+  pbx_channels=unavailable
+  if pbx_state="$(asterisk -n -rx 'core show channels count' 2>/dev/null)"; then
+    pbx_channels="$(sed -n 's/^\([0-9][0-9]*\) active channels[[:space:]]*$/\1/p' <<<"$pbx_state")"
+  fi
+  [[ "$pbx_channels" == 0 ]] || refuse_active_update 'Asterisk channels are active or could not be verified. Finish calls before updating.'
 fi
 systemctl stop "${units[@]}"
 webrtc_sync_existing=0
