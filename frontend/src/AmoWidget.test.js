@@ -49,6 +49,120 @@ const identity = {operator_name: 'Manager', operator_id: 'operator', status: 'fr
   forward_number_masked: '+7***1000', forward_available: true, browser_online: true};
 const pathOf = options => new URL(options.url).pathname;
 
+const journalOwner = {...identity, amo_user_id: 7654321};
+const journalCall = {id:'journal-one',source:'attempt',started_at:'2026-12-20T12:00:00Z',ended_at:'2026-12-20T12:01:00Z',
+  contact_name:'Клиент журнала',contact_phone:'+79990000101',direction:'out',status:'completed',outcome:'reached',duration_sec:60,
+  cards:[{href:'/leads/detail/101',label:'Сделка'},{href:'/contacts/detail/123',label:'Контакт'}]};
+const journalPage = (calls=[journalCall], owner=journalOwner) => ({ok:true,operator_id:owner.operator_id,amo_user_id:owner.amo_user_id,
+  calls,total:calls.length,offset:0,limit:30,timezone:'Europe/Moscow'});
+
+it('opens personal signed history and navigates to CRM cards while preserving current call controls',async()=>{
+  vi.stubGlobal('APP',{navigate:vi.fn()});
+  const active={call_id:'live-journal-call',state:'connected',mode:'forward',context:{entity_type:'leads',entity_id:101,phone:'+79990000101'}};
+  const signed=mount(options=>pathOf(options).endsWith('/me')?{...journalOwner,active_call:active}:pathOf(options).endsWith('/journal')?journalPage():active,journalOwner);
+  await flush();
+  document.querySelector('.rats-agent-journal').click();await flush();
+  expect(document.querySelector('.rats-agent-journal').getAttribute('aria-pressed')).toBe('true');
+  expect(document.querySelector('.rats-journal-rows').textContent).toContain('Клиент журнала');
+  expect(document.querySelector('.rats-agent-current').hidden).toBe(false);
+  expect(document.querySelector('.rats-agent-current-hangup').hidden).toBe(false);
+  const request=signed.mock.calls.find(([options])=>pathOf(options).endsWith('/journal'))[0];
+  expect(request.cache).toBe(false);expect(request.xhrFields.withCredentials).toBe(false);
+  expect(new URL(request.url).searchParams.has('operator_id')).toBe(false);
+  document.querySelector('.rats-journal-cards a').click();
+  expect(APP.navigate).toHaveBeenCalledWith('/leads/detail/101');
+  widget.callbacks.destroy();
+  expect(document.querySelector('.rats-agent-current').hidden).toBe(false);
+  expect(signed.mock.calls.some(([options])=>pathOf(options).endsWith('/hangup'))).toBe(false);
+  vi.stubGlobal('APP',{});
+  const click=new MouseEvent('click',{bubbles:true,cancelable:true,button:0});
+  document.querySelector('.rats-journal-cards a').dispatchEvent(click);
+  expect(click.defaultPrevented).toBe(true);
+  expect(document.querySelector('.rats-journal-feedback').textContent).toContain('Не удалось открыть карточку');
+});
+
+it('paginates history, filters directions and ignores a late response from the previous filter',async()=>{
+  let release;
+  const signed=mount(options=>{
+    if(pathOf(options).endsWith('/me'))return journalOwner;
+    const url=new URL(options.url);
+    if(url.pathname.endsWith('/journal')){
+      if(url.searchParams.get('direction')==='all')return new Promise(resolve=>{release=resolve;});
+      if(url.searchParams.get('offset')==='30')return journalPage([{...journalCall,id:'last',contact_name:'Последний'}]);
+      return {...journalPage(Array.from({length:30},(_,index)=>({...journalCall,id:String(index)}))),total:31};
+    }
+    return {ok:true};
+  },journalOwner);
+  await flush();document.querySelector('.rats-agent-journal').click();await flush();
+  document.querySelector('.rats-journal-filters [data-direction="out"]').click();await flush();
+  expect(document.querySelectorAll('.rats-journal-row')).toHaveLength(30);
+  release(journalPage([{...journalCall,contact_name:'Устаревший ответ'}]));await flush();
+  expect(document.querySelector('.rats-journal-rows').textContent).not.toContain('Устаревший ответ');
+  document.querySelector('.rats-journal-next').click();await flush();
+  expect(document.querySelector('.rats-journal-rows').textContent).toContain('Последний');
+  expect(signed.mock.calls.some(([options])=>new URL(options.url).searchParams.get('offset')==='30')).toBe(true);
+  document.querySelector('.rats-journal-refresh').click();await flush();
+  expect(document.querySelectorAll('.rats-journal-row')).toHaveLength(30);
+});
+
+it('updates visible history periodically, pauses hidden history and clears it after an authorization failure',async()=>{
+  vi.spyOn(document,'hidden','get').mockReturnValue(false);
+  let fail=false,failIdentity=false;
+  const signed=mount(options=>{
+    if(pathOf(options).endsWith('/me')){
+      if(failIdentity)throw {status:401,responseJSON:{error:'amo_widget_token_invalid'}};
+      return journalOwner;
+    }
+    if(pathOf(options).endsWith('/journal')){
+      if(fail)throw {status:401,responseJSON:{error:'amo_widget_token_invalid'}};
+      return journalPage();
+    }
+    return {ok:true};
+  },journalOwner);
+  await flush();document.querySelector('.rats-agent-journal').click();await flush();
+  const reads=()=>signed.mock.calls.filter(([options])=>pathOf(options).endsWith('/journal')).length;
+  expect(reads()).toBe(1);await vi.advanceTimersByTimeAsync(17000);expect(reads()).toBe(2);
+  document.querySelector('.rats-agent-phone').click();await vi.advanceTimersByTimeAsync(17000);expect(reads()).toBe(2);
+  document.querySelector('.rats-agent-journal').click();await flush();fail=true;
+  document.querySelector('.rats-journal-refresh').click();await flush();
+  expect(document.querySelectorAll('.rats-journal-row')).toHaveLength(0);
+  expect(document.querySelector('.rats-journal-feedback').textContent).toContain('Подпись amoCRM');
+  fail=false;document.querySelector('.rats-journal-refresh').click();await flush();
+  expect(document.querySelectorAll('.rats-journal-row')).toHaveLength(1);
+  failIdentity=true;await vi.advanceTimersByTimeAsync(17000);
+  expect(document.querySelectorAll('.rats-journal-row')).toHaveLength(0);
+  expect(document.querySelector('.rats-journal-feedback').textContent).toContain('Подпись amoCRM');
+});
+
+it('renders history text safely and accepts only internal CRM card paths',async()=>{
+  mount(options=>pathOf(options).endsWith('/me')?journalOwner:journalPage([{...journalCall,
+    contact_name:'<img src=x onerror=alert(1)>',cards:[{href:'https://outside.example/leads/detail/1',label:'Внешняя'},...journalCall.cards]}]),journalOwner);
+  await flush();document.querySelector('.rats-agent-journal').click();await flush();
+  expect(document.querySelector('.rats-journal-rows img')).toBeNull();
+  expect(document.querySelector('.rats-journal-rows').textContent).toContain('<img src=x');
+  expect(document.querySelectorAll('.rats-journal-cards a')).toHaveLength(2);
+  expect(document.querySelector('.rats-journal-cards').textContent).not.toContain('Внешняя');
+});
+
+it('drops the previous operator history and its pending response when signed identity changes',async()=>{
+  vi.spyOn(document,'hidden','get').mockReturnValue(false);
+  let owner=journalOwner,release;
+  mount(options=>{
+    if(pathOf(options).endsWith('/me'))return owner;
+    if(pathOf(options).endsWith('/journal')){
+      if(owner===journalOwner)return new Promise(resolve=>{release=resolve;});
+      return journalPage([{...journalCall,contact_name:'Личный клиент второго'}],owner);
+    }
+    return {ok:true};
+  },journalOwner);
+  await flush();document.querySelector('.rats-agent-journal').click();await flush();
+  owner={...journalOwner,operator_id:'operator-two',amo_user_id:7654322};
+  await vi.advanceTimersByTimeAsync(17000);
+  expect(document.querySelector('.rats-journal-rows').textContent).toContain('Личный клиент второго');
+  release(journalPage([{...journalCall,contact_name:'Чужой поздний ответ'}]));await flush();
+  expect(document.querySelector('.rats-journal-rows').textContent).not.toContain('Чужой поздний ответ');
+});
+
 it('keeps calling disabled until the signed identity has arrived', async () => {
   let identify;
   const signed = mount(() => new Promise(resolve => {identify = resolve;}));

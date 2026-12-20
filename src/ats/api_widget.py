@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
@@ -57,6 +57,20 @@ from ats.workspace_service import admit_crm_contact, audit, save_contact
 
 router = APIRouter(prefix="/api/v1/amo/widget/v2", tags=["signed amoCRM widget"])
 assets_router = APIRouter(tags=["widget assets"])
+
+
+@router.get("/journal")
+def personal_journal(
+    response: Response,
+    direction: Literal["all", "in", "out"] = "all",
+    offset: int = Query(0, ge=0, le=100000),
+    limit: int = Query(30, ge=1, le=100),
+    auth=Depends(widget_principal), db=Depends(session),
+):
+    from ats.widget_journal import journal_page
+
+    response.headers["Cache-Control"] = "no-store"
+    return journal_page(db, auth, direction, offset, limit)
 
 
 @assets_router.get("/api/v1/amo/widget/assets/jssip.min.js", include_in_schema=False)

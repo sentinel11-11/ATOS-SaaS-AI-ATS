@@ -44,6 +44,10 @@ const root=path.resolve(__dirname,'../..');
      if(p==='/agent/lease'){f.agent=body.session_id;return {ok:true};}
      if(p==='/webrtc/config')return {ready:true,wss_url:'wss://ats.example.invalid/ws',sip_uri:'sip:manager@ats.example.invalid',sip_password:'fixture'};
      if(p==='/agent/calls')return {ok:true,calls:[]};
+     if(p==='/journal')return {ok:true,operator_id:'operator',amo_user_id:7654321,timezone:'Europe/Moscow',total:f.started.length,
+      calls:f.started.map(id=>({id:'history-'+id,source:'attempt',started_at:new Date().toISOString(),ended_at:id===f.started.at(-1)?null:new Date().toISOString(),
+       contact_name:'Контакт '+(id-1000),contact_phone:candidate(id-1000).phone,direction:'out',status:'answered',outcome:'reached',duration_sec:12,
+       cards:[{href:'/leads/detail/'+(id+1000),label:'Сделка'},{href:'/contacts/detail/'+id,label:'Контакт'}]}))};
      if(p==='/dialer/pipelines'){f.metaReads++;return {ok:true,pipelines:[{id:10,name:'Первая воронка',statuses:[{id:11,name:'Первый этап'}]},{id:20,name:'Вторая воронка',statuses:[{id:21,name:'Второй этап'},...(f.newStage?[{id:22,name:'Новый этап'}]:[])]}]};}
      if(p==='/dialer/card-statuses')return {ok:true,fields:[
       {id:501,name:'СТАТУС',values:[{id:51,name:'ндз1'},{id:52,name:'ндз2'},{id:53,name:'отказ'},{id:54,name:'лид'}]},
@@ -246,6 +250,15 @@ const root=path.resolve(__dirname,'../..');
   assert.equal(await page.evaluate(()=>fixture.pageHides),0);
   assert.equal(await page.evaluate(()=>fixture.active.call_id),secondId);
   assert.ok((await page.locator('.rats-agent-current-contact').getAttribute('href')).endsWith('/leads/detail/2002'));
+  await page.locator('.rats-agent-journal').click();
+  await page.locator('.rats-journal-row').nth(1).waitFor();
+  assert.equal(await page.evaluate(()=>fixture.batch.state),'running');
+  await page.locator('.rats-journal-cards a[href="/leads/detail/2001"]').click();
+  assert.ok(page.url().endsWith('/leads/detail/2001'));
+  assert.equal(await page.evaluate(()=>fixture.active.call_id),secondId);
+  assert.equal(await page.evaluate(()=>fixture.pageHides),0);
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-journal-bulk.png')});
+  await page.locator('.rats-agent-dialer').click();
   await page.locator('.rats-agent-phone').click();
   assert.equal(await page.locator('.rats-agent-details').isVisible(),true);
   assert.equal(await page.locator('#rats-dialer').isVisible(),false);
@@ -299,6 +312,8 @@ const root=path.resolve(__dirname,'../..');
   await page.screenshot({path:path.join(root,'artifacts/widget-560-active.png'),fullPage:true});
   for(let n=2;n<=10;n++){
    await page.waitForFunction(n=>fixture.started.length===n&&fixture.active.state==='connected',n);
+   if(n===2)await page.locator('.rats-agent-journal').click();
+   if(n===3){assert.equal(await page.locator('#rats-journal').isVisible(),true);await page.locator('.rats-agent-dialer').click();}
    assert.equal(await page.evaluate(()=>fixture.concurrent),1);
    await page.evaluate(n=>fixture.complete(n%2===0),n);
   }

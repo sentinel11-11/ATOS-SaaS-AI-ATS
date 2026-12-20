@@ -175,6 +175,26 @@ server.on('upgrade',(req,socket,head)=>{
       if(!result.relay)throw Error('Selected ICE candidate must use the TURN relay');
       if(!stats.some(s=>s.type==='inbound-rtp'&&s.received>5)||!stats.some(s=>s.type==='outbound-rtp'&&s.sent>5))throw Error('Bidirectional browser SRTP not established');
     }
+    if(cfg.journal){
+      const before=(await mediaStats(page)).rows.find(row=>row.type==='inbound-rtp');
+      if(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded')!=='true')await page.locator('.rats-agent-toggle').click();
+      await page.locator('.rats-agent-journal').click();
+      await page.locator('.rats-journal-row').first().waitFor();
+      if(await page.locator('.rats-journal-row').count()!==1)throw Error('Personal history must contain the current own call');
+      await page.locator('.rats-journal-cards a[href="/contacts/detail/123"]').click();
+      if(!page.url().endsWith('/contacts/detail/123')||page.context().pages().length!==1)throw Error('History card must open in the current CRM tab');
+      await page.waitForTimeout(1000);
+      const after=(await mediaStats(page)).rows.find(row=>row.type==='inbound-rtp');
+      if(await page.evaluate(()=>window.pageHides)||!after||after.received<=before.received||!await page.evaluate(()=>peers[0].connectionState==='connected'))throw Error('History navigation interrupted the real call');
+      await page.locator('#rats-browser-agent').screenshot({path:path.join(cfg.root,'.runtime/widget-journal-active.png')});
+      await page.setViewportSize({width:390,height:844});
+      await page.waitForTimeout(150);
+      const bounds=await page.locator('#rats-browser-agent').boundingBox();
+      if(bounds.x<0||bounds.y<0||bounds.x+bounds.width>391||bounds.y+bounds.height>845)throw Error('Journal does not fit the mobile viewport');
+      await page.locator('#rats-browser-agent').screenshot({path:path.join(cfg.root,'.runtime/widget-journal-mobile.png')});
+      await page.setViewportSize({width:1280,height:720});
+      console.log('PASS: personal journal and same-tab contact navigation preserve real WebRTC/SRTP media; mobile bounds fit');
+    }
     if(cfg.drag){
       const before=(await mediaStats(page)).rows.find(row=>row.type==='inbound-rtp');
       if(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded')!=='true')await page.locator('.rats-agent-toggle').click();
@@ -223,8 +243,13 @@ server.on('upgrade',(req,socket,head)=>{
       await recipient.locator('.rats-agent-hangup').click();
       await recipient.waitForFunction(()=>!document.querySelector('.rats-agent-hangup')||document.querySelector('.rats-agent-hangup').hidden,null,{timeout:10000});
     }else{
-      await page.locator(cfg.bulk?'.rats-agent-current-hangup':cfg.navigate||cfg.drag?'.rats-agent-hangup':'.rats-hangup').click();
+      await page.locator(cfg.bulk||cfg.journal?'.rats-agent-current-hangup':cfg.navigate||cfg.drag?'.rats-agent-hangup':'.rats-hangup').click();
       if(!cfg.bulk)await page.waitForFunction(()=>document.querySelector('.rats-call-state').textContent==='Завершён',null,{timeout:10000});
+    }
+    if(cfg.journal){
+      await page.locator('.rats-journal-refresh').click();
+      await page.waitForFunction(()=>document.querySelector('.rats-journal-result')?.textContent.includes('Ответ сети'),null,{timeout:20000});
+      await page.locator('#rats-browser-agent').screenshot({path:path.join(cfg.root,'.runtime/widget-journal-ended.png')});
     }
     if(cfg.bulk){
       if(cfg.delaySeconds){
@@ -260,6 +285,12 @@ server.on('upgrade',(req,socket,head)=>{
       if(connected.voice_rtp<10||connected.voice_energy<=1||connected.voice_ring_ratio>.15)throw Error('Caller audio missing or ringback continued after answer');
       await page.locator('.rats-agent-hangup').click();
       await page.waitForFunction(()=>document.querySelector('.rats-call-state')?.textContent==='Завершён',null,{timeout:10000});
+      if(await page.locator('.rats-agent-toggle').getAttribute('aria-expanded')!=='true')await page.locator('.rats-agent-toggle').click();
+      await page.locator('.rats-agent-journal').click();
+      await page.locator('.rats-journal-filters [data-direction="in"]').click();
+      await page.waitForFunction(()=>document.querySelector('.rats-journal-row')&&document.querySelector('.rats-journal-result')?.textContent.includes('Ответ сети'),null,{timeout:20000});
+      if(await page.locator('.rats-journal-cards a[href="/leads/detail/101"]').count()!==1)throw Error('Incoming history lost the original deal');
+      await page.locator('#rats-browser-agent').screenshot({path:path.join(cfg.root,'.runtime/widget-journal-incoming.png')});
       console.log('PASS: real incoming SIP early media, manual WebRTC answer, original deal link and two-way conversation');
     }
     if(parallel){

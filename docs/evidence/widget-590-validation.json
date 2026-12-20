@@ -1,0 +1,20 @@
+{
+  "base_revision": "920512b",
+  "widget_version": "5.9.0",
+  "backend_tests": 625,
+  "frontend_tests": 117,
+  "focused_widget_tests": 43,
+  "native_scenarios": {
+    "personal-journal": "passed",
+    "incoming-return": "passed"
+  },
+  "chromium_fixtures": {
+    "dialer_10_calls_and_history": "passed",
+    "drag": "passed",
+    "notifications": "passed"
+  },
+  "production_build": "passed",
+  "archive_source_check": "passed",
+  "schema_migration": false,
+  "production_deployment": false
+}

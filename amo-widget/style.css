@@ -76,6 +76,7 @@
 .rats-agent-fallback .rats-agent-tabs button[aria-pressed=true]{color:#fff;border-color:#ff8258;background:#3c302e}
 .rats-agent-expanded>.rats-agent-details{min-height:0;overflow:auto;max-height:calc(100dvh - 156px)}
 .rats-agent-dialer-view{width:min(440px,calc(100vw - 36px));max-height:min(600px,calc(100dvh - 36px));height:auto}
+.rats-agent-journal-view{width:min(440px,calc(100vw - 36px));max-height:min(600px,calc(100dvh - 36px));height:auto}
 .rats-agent-current{display:flex;gap:8px;align-items:center;flex:none;padding:8px 12px;background:#234b4d;border-top:1px solid #36676b;flex-wrap:wrap}
 .rats-agent-current>div{flex:1 1 160px;min-width:0}
 .rats-agent-current a{display:block;color:#ffbb98;font-weight:700;font-size:13px;overflow-wrap:anywhere;text-decoration:underline}
@@ -133,3 +134,24 @@
 .rats-dialer-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 .rats-dialer-controls .rats-dialer-start,.rats-dialer-controls .rats-dialer-new{grid-column:1/-1}
 @media(max-width:480px){.rats-agent-expanded{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px)}.rats-agent-dialer-view{max-height:min(600px,calc(100dvh - 24px))}.rats-dialer-content{max-height:calc(100dvh - 260px)}}
+/* Personal last-day journal shares the movable phone, with live call controls above it. */
+.rats-agent-fallback>.rats-journal{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;width:100%;overflow:hidden;background:#10202e;border-top:1px solid #385366}
+.rats-journal[hidden],.rats-journal [hidden]{display:none!important}
+.rats-journal-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#152b3b}
+.rats-journal-heading strong{font-size:13px}.rats-journal-heading small{display:block;color:#9eb8ca;font-size:11px}
+.rats-agent-fallback .rats-journal button{width:auto;margin:0;padding:7px 9px;font:inherit;background:#152b3b;color:#b8d1df}
+.rats-journal-filters{display:flex;gap:6px;padding:0 12px 9px;background:#152b3b}
+.rats-agent-fallback .rats-journal-filters button{flex:1;min-width:0;font-size:11px}
+.rats-agent-fallback .rats-journal-filters button[aria-pressed=true]{color:#fff;border-color:#ff8258;background:#3c302e}
+.rats-journal-feedback{padding:9px 12px;color:#f7c799;font-size:11px;flex:none}.rats-journal-feedback:empty{display:none}
+.rats-journal-rows{list-style:none;padding:0 12px;margin:0;overflow:auto;min-height:0;max-height:350px;overscroll-behavior:contain}
+.rats-journal-row{padding:10px 0;border-top:1px solid #304554;overflow-wrap:anywhere}
+.rats-journal-line{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:11px;color:#9eb8ca}
+.rats-journal-line time{white-space:nowrap}.rats-journal-in{color:#59cfaa}.rats-journal-out{color:#ffb095}
+.rats-journal-row>strong{display:block;font-size:12px}.rats-journal-phone{color:#c3d3de;font-size:12px}
+.rats-journal-result{margin-top:5px;color:#a8becd;font-size:11px}
+.rats-journal-cards{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}.rats-journal-cards a{color:#ffb095;text-decoration:underline}
+.rats-journal-cards small{color:#7f99ab;font-size:11px}
+.rats-journal footer{display:flex;align-items:center;gap:8px;padding:9px 12px;background:#152b3b;border-top:1px solid #385366;flex:none}
+.rats-journal-count{flex:1;color:#9eb8ca;font-size:11px}
+@media(max-width:480px){.rats-agent-journal-view{max-height:min(600px,calc(100dvh - 24px))}.rats-journal-rows{max-height:calc(100dvh - 295px)}}
