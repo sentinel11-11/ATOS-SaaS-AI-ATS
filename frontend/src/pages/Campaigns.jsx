@@ -11,8 +11,9 @@ const FLOW_LABELS = {
   message: 'Информационное сообщение',
 };
 
-export default function Campaigns({ addToast, refreshKey }) {
+export default function Campaigns({ addToast, refreshKey, isAdmin=true, createRequest=0, onCreateRequestHandled }) {
   const [campaigns, setCampaigns] = useState([]);
+  const [viewMode, setViewMode] = useState('list');
   const [templates, setTemplates] = useState([]);
   const [contacts, setContacts] = useState([]);
   const [databases, setDatabases] = useState([]);
@@ -44,9 +45,9 @@ export default function Campaigns({ addToast, refreshKey }) {
     if (!loaded) setLoading(true);
     const [cRes, tRes, cntRes, dRes, opRes] = await Promise.all([
       api('/campaigns'),
-      api('/templates'),
-      api('/contacts'),
-      api('/databases'),
+      isAdmin ? api('/templates') : Promise.resolve(null),
+      isAdmin ? api('/contacts') : Promise.resolve(null),
+      isAdmin ? api('/databases') : Promise.resolve(null),
       api('/operators'),
     ]);
 
@@ -61,7 +62,9 @@ export default function Campaigns({ addToast, refreshKey }) {
 
   useEffect(() => {
     loadAll();
-  }, [refreshKey]);
+  }, [refreshKey, isAdmin]);
+
+  useEffect(() => { if (isAdmin && createRequest) {handleOpenCreateModal();onCreateRequestHandled?.();} }, [createRequest, isAdmin]);
 
   useEffect(() => {
     if (!selectedCrmPipeline) {
@@ -337,62 +340,17 @@ export default function Campaigns({ addToast, refreshKey }) {
   const templatesList = Array.isArray(templates) ? templates : [];
   const databasesList = Array.isArray(databases) ? databases : [];
 
-  return (
-    <div className="flex flex-col gap-6 animate-in fade-in duration-200">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-bold text-white">Кампании исходящего обзвона</h1>
-        <button
-          onClick={handleOpenCreateModal}
-          className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#5b8cff] to-[#3d6bff] font-semibold text-xs text-white shadow-lg shadow-acc/30 flex items-center gap-1.5 hover:brightness-110 transition-all"
-        >
-          <Plus className="w-4 h-4" /> Новая кампания
-        </button>
-      </div>
-
-      {/* Campaigns Accordion List */}
-      <div className="flex flex-col gap-4">
-        {loading ? (
-          <div className="p-8 text-center text-muted animate-pulse">Загрузка кампаний...</div>
-        ) : campaignsList.length === 0 ? (
-          <div className="glass-panel p-8 rounded-2xl text-center text-dim">
-            Кампаний пока нет. Нажмите «Новая кампания» для настройки обзвона.
-          </div>
-        ) : (
-          campaignsList.map((c) => {
+  const campaignCard = (c) => {
             const isExpanded = expandedCampId === c.id;
 
             return (
-              <div key={c.id} className="glass-panel rounded-2xl overflow-hidden transition-all">
-                {/* Campaign Main Bar */}
-                <div className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-xs font-bold text-dim">#{c.id}</span>
-                    <div>
-                      <h3 className="font-bold text-base text-white flex items-center gap-2">
-                        {c.name}
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                            c.status === 'running'
-                              ? 'bg-ok/20 text-ok border border-ok/30'
-                              : c.status === 'paused'
-                              ? 'bg-warn/20 text-warn border border-warn/30'
-                              : 'bg-line text-muted'
-                          }`}
-                        >
-                          {c.status === 'running' ? 'Работает' : c.status === 'paused' ? 'Пауза' : 'Остановлена'}
-                        </span>
-                      </h3>
-                      <p className="text-xs text-muted mt-0.5">
-                        Сценарий: <b className="text-white">{FLOW_LABELS[c.flow] || c.flow || 'Перевод на операторов'}</b> · Расписание:{' '}
-                        <b className="text-white">
-                          {c.schedule?.start || '08:00'}–{c.schedule?.end || '20:00'}
-                        </b>{' '}
-                        · В очереди: <b className="text-acc2">{c.queue_cnt || 0}</b>
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
+              <div key={c.id} className="card camp">
+                <div className="campaign-main">
+                  <div className="line"><h2 title={`ID: ${c.id}`}>{c.name}</h2><span className={c.status==='running'?'good':c.status==='paused'?'out':'muted'}>{c.status==='running'?'В работе':c.status==='paused'?'На паузе':'Остановлена'}</span></div>
+                  <small>Сценарий · {FLOW_LABELS[c.flow]||c.flow||'Перевод на операторов'}　 Расписание · {c.schedule?.start||'08:00'}–{c.schedule?.end||'20:00'}　 В очереди · {c.queue_cnt||0}</small>
+                  {viewMode==='board'&&<><progress max={c.items_total||1} value={c.items_done||0}/><small>Обработано {c.items_done||0} / {c.items_total||0}</small></>}
+                  <div className="actions">
+                    {isAdmin && <>
                     {/* Controls */}
                     {c.status === 'running' ? (
                       <button
@@ -422,7 +380,7 @@ export default function Campaigns({ addToast, refreshKey }) {
                       className="p-2 rounded-xl bg-line/60 hover:bg-line text-muted hover:text-white transition-colors"
                       title="Настройки кампании"
                     >
-                      <Edit2 className="w-4 h-4" />
+                      Настройки
                     </button>
 
                     <button
@@ -430,9 +388,10 @@ export default function Campaigns({ addToast, refreshKey }) {
                       className="p-2 rounded-xl bg-bad/10 hover:bg-bad/20 text-bad transition-colors"
                       title="Удалить кампанию"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      Удалить
                     </button>
 
+                    </>}
                     <button
                       onClick={() => handleToggleExpand(c.id)}
                       className="px-3 py-1.5 rounded-xl bg-acc/10 hover:bg-acc/20 text-acc2 font-semibold text-xs flex items-center gap-1 transition-colors"
@@ -469,7 +428,7 @@ export default function Campaigns({ addToast, refreshKey }) {
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      {isAdmin && <div className="flex items-center gap-2">
                         <button
                           onClick={() => handleOpenAddContactsModal(c.id)}
                           className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#5b8cff] to-[#3d6bff] text-white font-semibold text-xs flex items-center gap-1 hover:brightness-110"
@@ -488,7 +447,7 @@ export default function Campaigns({ addToast, refreshKey }) {
                         >
                           <Trash2 className="w-3.5 h-3.5" /> Очистить контакты
                         </button>
-                      </div>
+                      </div>}
                     </div>
 
                     {/* Tab Content */}
@@ -594,7 +553,21 @@ export default function Campaigns({ addToast, refreshKey }) {
                 )}
               </div>
             );
-          })
+  };
+  return (
+    <div className="rats-campaigns">
+      <div className="row"><h1>Кампании исходящего обзвона</h1><div className="actions"><button className={viewMode==='list'?'hot':''} onClick={()=>setViewMode('list')}>Список</button><button className={viewMode==='board'?'hot':''} onClick={()=>setViewMode('board')}>Доска</button>{isAdmin&&<button className="hot" aria-label="Новая кампания" onClick={handleOpenCreateModal}>＋ Новая кампания</button>}</div></div>
+
+      {/* Campaigns Accordion List */}
+      <div className="flex flex-col gap-4">
+        {loading ? (
+          <div className="p-8 text-center text-muted animate-pulse">Загрузка кампаний...</div>
+        ) : campaignsList.length === 0 ? (
+          <div className="glass-panel p-8 rounded-2xl text-center text-dim">
+            Кампаний пока нет. Нажмите «Новая кампания» для настройки обзвона.
+          </div>
+        ) : (
+          viewMode==='board' ? <div className="board">{[['running','В работе'],['paused','На паузе'],['stopped','Остановлена']].map(([status,label])=><div key={status}><h2>{label}　{campaignsList.filter(c=>c.status===status).length}</h2>{campaignsList.filter(c=>c.status===status).map(campaignCard)}</div>)}</div> : campaignsList.map(campaignCard)
         )}
       </div>
 

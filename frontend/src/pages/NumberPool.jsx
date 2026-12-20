@@ -6,7 +6,7 @@ import Modal from '../components/Modal';
 const validCooldown = (value) => Number.isInteger(value) && value >= 0 && value <= 86400;
 const validQuotaCooldown = (value) => Number.isInteger(value) && value >= 0 && value <= 604800;
 
-export default function NumberPool({ addToast, refreshKey }) {
+export default function NumberPool({ addToast, refreshKey, isAdmin=true }) {
   const [numbers, setNumbers] = useState([]);
   const [loading, setLoading] = useState(true);
   const readVersion = useRef(0);
@@ -180,183 +180,23 @@ export default function NumberPool({ addToast, refreshKey }) {
   const numbersList = Array.isArray(numbers) ? numbers : [];
 
   return (
-    <div className="flex min-w-0 flex-col gap-6 animate-in fade-in duration-200 pb-12">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-white">Пул исходящих А-номеров</h1>
-          <p className="text-xs text-muted">
-            В пуле {numbersList.length} · подтверждены {numbersList.filter((n) => n.verified).length} ·
-            активны {numbersList.filter((n) => n.active && n.verified && !n.quarantined && n.enabled_outgoing !== false).length} ·
-            доступны по лимитам {numbersList.filter((n) => n.active && n.verified && !n.quarantined && n.enabled_outgoing !== false && !n.cooling && (n.cycle_count ?? n.daily_count ?? 0) < (n.daily_limit || 150)).length}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 max-w-full">
-          <button
-            onClick={handleResetCounters}
-            className="px-3.5 py-2 rounded-xl bg-line/60 hover:bg-line text-white font-semibold text-xs flex items-center gap-1.5 transition-all"
-            title="Начать новый период статистики; ограничения номера учитываются отдельно"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-acc2" /> Сбросить счётчик периода
-          </button>
-          <button
-            onClick={() => setShowAddModal(true)}
-            className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#5b8cff] to-[#3d6bff] font-semibold text-xs text-white shadow-lg shadow-acc/30 flex items-center gap-1.5 hover:brightness-110 transition-all"
-          >
-            <Plus className="w-4 h-4" /> Добавить номер в пул
-          </button>
-        </div>
+    <div className="rats-numbers">
+      <div className="row"><div><h1>Пул исходящих А-номеров</h1><small>В пуле {numbersList.length}　Подтверждены {numbersList.filter(n=>n.verified).length}　Доступны по лимитам {numbersList.filter(n=>n.active&&n.verified&&!n.quarantined&&n.enabled_outgoing!==false&&!n.cooling&&(n.cycle_count??n.daily_count??0)<(n.daily_limit||150)).length}</small></div>
+        {isAdmin&&<div className="actions"><button onClick={handleResetCounters}>Сбросить счётчики периода</button><button className="hot" aria-label="Добавить номер в пул" onClick={()=>setShowAddModal(true)}>＋ Добавить номер</button></div>}
       </div>
-
-      {/* Number Cards Grid */}
-      <div className="numbers-grid">
-        {loading ? (
-          <div className="p-8 text-center text-muted col-span-full animate-pulse">Загрузка номеров пула...</div>
-        ) : numbersList.length === 0 ? (
-          <div className="glass-panel p-8 rounded-2xl text-center text-dim col-span-full">
-            В пуле нет номеров. Добавьте первый номер для исходящих вызовов.
+      <div className="pool6 numbers-grid">
+        {loading?<div className="empty-state">Загрузка номеров пула…</div>:!numbersList.length?<div className="empty-state">В пуле нет номеров.</div>:numbersList.map(n=><article key={n.id} className={`card line6${n.quarantined?' hold':''}`}>
+          <div className="line"><h2>{n.number||n.phone||'Без номера'}</h2>{isAdmin&&<div className="actions"><button type="button" className="ic6" title="Настройки карточки номера" aria-label="Настройки карточки номера" onClick={()=>setEditingNumber({...n})}><Sliders size={17}/></button><button type="button" className="ic6" title="Удалить номер" aria-label="Удалить номер" onClick={()=>handleDeleteNumber(n.id)}><Trash2 size={17}/></button></div>}</div>
+          <div className="state6"><span className={n.active?'good':'muted'}>● {n.active?'Активен':'Отключён'}</span>{n.quarantined&&<span className="bad">Карантин</span>}{!n.verified&&<span className="bad">Не подтверждён</span>}{n.cooling&&<span className="out">Остывает{n.cooldown_remaining_seconds!=null?` · ${n.cooldown_remaining_seconds} с`:''}</span>}{(n.cycle_count??n.daily_count??0)>=(n.daily_limit||150)&&<span className="bad">Лимит исчерпан</span>}</div>
+          <div className="spec6">
+            {[
+              ['Метка',n.label||'—'],['Провайдер',n.provider],['Лимит до охлаждения',`${n.cycle_count??n.daily_count??0} / ${n.daily_limit||150}`],['Вес в ротации',n.weight||1],
+              [isAdmin?'Попыток всего':'Моих попыток',n.dialed_total||0],[isAdmin?'Ответов сети':'Моих ответов сети',n.answered_total||0],['Пауза между попытками',`${n.cooldown_seconds??60} с`],['Охлаждение',`${n.quota_cooldown_seconds??3600} с`],['Попыток за период',n.since_reset_count??n.dialed_total??0],
+            ].map(([label,value])=><div key={label}><small>{label}</small>{value}</div>)}
+            <progress aria-label="Использование лимита линии" max={n.daily_limit||150} value={Math.min(n.daily_limit||150,n.cycle_count??n.daily_count??0)}/>
           </div>
-        ) : (
-          numbersList.map((n) => {
-            const phoneStr = n.number || n.phone || 'Без номера';
-
-            return (
-              <div
-                key={n.id}
-                className={`glass-panel min-w-0 p-4 md:p-5 rounded-2xl flex flex-col justify-between gap-4 border transition-all ${
-                  n.quarantined
-                    ? 'border-bad/40 bg-bad/5'
-                    : n.active
-                    ? 'border-line hover:border-acc/40'
-                    : 'border-line/40 opacity-75'
-                }`}
-              >
-                <div className="flex min-w-0 items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    {/* Large Visible Phone Number */}
-                    <b className="text-lg xl:text-xl font-mono text-white block tracking-wide break-all">{phoneStr}</b>
-                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                          n.active ? 'bg-ok/20 text-ok border border-ok/30' : 'bg-bad/20 text-bad border border-bad/30'
-                        }`}
-                      >
-                        {n.active ? 'Активен' : 'Отключен'}
-                      </span>
-
-                      {!n.verified && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-warn/30 bg-warn/10 text-warn">
-                          Не подтверждён
-                        </span>
-                      )}
-
-                      {n.quarantined && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-bad text-white flex items-center gap-1">
-                          <ShieldAlert className="w-3 h-3" /> Карантин (ЧС)
-                        </span>
-                      )}
-
-                      {n.cooling && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-warn/20 text-warn border border-warn/30">
-                          Остывает{n.cooldown_remaining_seconds != null ? ` · ${n.cooldown_remaining_seconds} с` : ''}
-                        </span>
-                      )}
-                      {(n.cycle_count ?? n.daily_count ?? 0) >= n.daily_limit && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-warn/20 text-warn border border-warn/30">
-                          Лимит до охлаждения исчерпан
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      onClick={() => setEditingNumber({ ...n })}
-                      className="p-1.5 rounded-lg text-muted hover:text-white hover:bg-line/60 transition-colors"
-                      title="Настройки карточки номера"
-                    >
-                      <Sliders className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => handleDeleteNumber(n.id)}
-                      className="p-1.5 rounded-lg text-muted hover:text-bad hover:bg-bad/10 transition-colors"
-                      title="Удалить номер"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Card Full Details */}
-                <div className="number-details p-3 rounded-xl bg-[#081221] border border-line/60 grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <span className="text-dim text-[11px] block">Метка</span>
-                    <span className="font-semibold text-white truncate block">{n.label || '—'}</span>
-                  </div>
-
-                  <div>
-                    <span className="text-dim text-[11px] block">Провайдер</span>
-                    <span className="font-semibold text-acc2 block">{n.provider}</span>
-                  </div>
-
-                  <div>
-                    <span className="text-dim text-[11px] block">Лимит до охлаждения</span>
-                    <span className="font-semibold text-white">
-                      {n.cycle_count ?? n.daily_count ?? 0} / {n.daily_limit || 150}
-                    </span>
-                  </div>
-
-                  <div>
-                    <span className="text-dim text-[11px] block">Вес в ротации</span>
-                    <span className="font-semibold text-white">{n.weight || 1}</span>
-                  </div>
-
-                  <div>
-                    <span className="text-dim text-[11px] block">Попыток всего</span>
-                    <span className="font-semibold text-muted">{n.dialed_total || 0}</span>
-                  </div>
-
-                  <div>
-                    <span className="text-dim text-[11px] block">Ответов сети</span>
-                    <span className="font-semibold text-ok">{n.answered_total || 0}</span>
-                  </div>
-                  <div>
-                    <span className="text-dim text-[11px] block">Пауза между попытками</span>
-                    <span className="font-semibold text-white">{n.cooldown_seconds ?? 60} с</span>
-                  </div>
-                  <div>
-                    <span className="text-dim text-[11px] block">Охлаждение после лимита</span>
-                    <span className="font-semibold text-white">{n.quota_cooldown_seconds ?? 3600} с</span>
-                  </div>
-                  <div>
-                    <span className="text-dim text-[11px] block">Попыток за период</span>
-                    <span className="font-semibold text-muted">{n.since_reset_count ?? n.dialed_total ?? 0}</span>
-                  </div>
-                </div>
-
-                {/* Quick Action Buttons */}
-                <div className="pt-3 border-t border-line grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => handleToggleActive(n.id, n.active, n.verified, n.provider)}
-                    className={`py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition-all ${
-                      n.active ? 'bg-warn/20 hover:bg-warn/30 text-warn' : 'bg-ok/20 hover:bg-ok/30 text-ok'
-                    }`}
-                  >
-                    <Power className="w-3.5 h-3.5" /> {n.active ? 'Отключить' : 'Включить'}
-                  </button>
-
-                  <button
-                    onClick={() => handleToggleQuarantine(n.id, n.quarantined)}
-                    className={`py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 transition-all ${
-                      n.quarantined ? 'bg-ok/20 hover:bg-ok/30 text-ok' : 'bg-bad/20 hover:bg-bad/30 text-bad'
-                    }`}
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5" /> {n.quarantined ? 'Снять ЧС' : 'В Карантин'}
-                  </button>
-                </div>
-              </div>
-            );
-          })
-        )}
+          {isAdmin&&<div className="ops6"><button onClick={()=>handleToggleActive(n.id,n.active,n.verified,n.provider)}>{n.active?'Отключить':'Включить'}</button><button className={n.quarantined?'':'del'} onClick={()=>handleToggleQuarantine(n.id,n.quarantined)}>{n.quarantined?'Снять карантин':'В карантин'}</button></div>}
+        </article>)}
       </div>
 
       {/* Add Number Modal */}

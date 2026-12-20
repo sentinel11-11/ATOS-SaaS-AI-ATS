@@ -33,13 +33,14 @@ it('seeks with a visible timeline when paused or playing and updates time and vo
   expect(timeline.disabled).toBe(false);
   fireEvent.change(timeline,{target:{value:'20.5'}});
   expect(audio.currentTime).toBe(20.5);
-  expect(screen.getByLabelText('Время записи').textContent).toBe('0:20 / 0:32');
+  expect(screen.getByLabelText('Время записи').textContent).toBe('00:20 / 00:32');
   fireEvent.play(audio);
   expect(screen.getByRole('button',{name:'Пауза'})).toBeTruthy();
   fireEvent.change(timeline,{target:{value:'5.5'}});
   expect(audio.currentTime).toBe(5.5);
   fireEvent.pause(audio);
   expect(screen.getByRole('button',{name:'Воспроизвести'})).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Развернуть плеер'}));
   fireEvent.change(screen.getByRole('slider',{name:'Громкость записи'}),{target:{value:'0.3'}});
   expect(audio.volume).toBe(0.3);
   fireEvent.click(screen.getByRole('button',{name:'Выключить звук записи'}));
@@ -66,6 +67,21 @@ it('stops loading and playing a recording when the journal page changes',()=>{
   expect(audio.getAttribute('src')).toBeNull();
 });
 
+it('preserves audio on a refresh and unloads it before showing a different recording',()=>{
+  const view=render(<RecordingPlayer source={source} />);
+  fireEvent.click(screen.getByRole('button',{name:'Прослушать'}));
+  const first=screen.getByLabelText('Запись разговора');first.pause=vi.fn();
+  view.rerender(<RecordingPlayer source={source} durationHint={12} />);
+  expect(screen.getByLabelText('Запись разговора')).toBe(first);
+  expect(first.pause).not.toHaveBeenCalled();
+  view.rerender(<RecordingPlayer source={source.replace('11111111','22222222')} />);
+  expect(first.pause).toHaveBeenCalledOnce();
+  expect(first.getAttribute('src')).toBeNull();
+  expect(document.querySelector('audio')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Прослушать'}));
+  expect(screen.getByLabelText('Запись разговора').getAttribute('src')).toBe(source.replace('11111111','22222222'));
+});
+
 it('collapses without unloading or pausing audio and restores the current position and volume',()=>{
   render(<RecordingPlayer source={source} />);
   fireEvent.click(screen.getByRole('button',{name:'Прослушать'}));
@@ -74,14 +90,16 @@ it('collapses without unloading or pausing audio and restores the current positi
   fireEvent.loadedMetadata(audio);
   fireEvent.play(audio);
   audio.currentTime=12.5;fireEvent.timeUpdate(audio);
+  fireEvent.click(screen.getByRole('button',{name:'Развернуть плеер'}));
   fireEvent.change(screen.getByRole('slider',{name:'Громкость записи'}),{target:{value:'0.3'}});
   fireEvent.click(screen.getByRole('button',{name:'Свернуть плеер'}));
-  expect(screen.queryByRole('slider',{name:'Перемотка записи'})).toBeNull();
+  expect(screen.getByRole('slider',{name:'Перемотка записи'}).value).toBe('12.5');
+  expect(screen.queryByRole('slider',{name:'Громкость записи'})).toBeNull();
   expect(screen.getByRole('button',{name:'Пауза'})).toBeTruthy();
   expect(screen.getByLabelText('Запись разговора')).toBe(audio);
   expect(audio.pause).not.toHaveBeenCalled();expect(audio.load).not.toHaveBeenCalled();
   audio.currentTime=14;fireEvent.timeUpdate(audio);
-  expect(screen.getByLabelText('Время записи').textContent).toBe('0:14 / 0:32');
+  expect(screen.getByLabelText('Время записи').textContent).toBe('00:14 / 00:32');
   fireEvent.click(screen.getByRole('button',{name:'Развернуть плеер'}));
   expect(screen.getByRole('slider',{name:'Перемотка записи'}).value).toBe('14');
   expect(screen.getByRole('slider',{name:'Громкость записи'}).value).toBe('0.3');

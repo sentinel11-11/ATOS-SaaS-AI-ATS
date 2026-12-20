@@ -1,12 +1,17 @@
-import React, { useState } from 'react';
-import { Lock, User, ArrowRight } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Lock, User, ArrowRight, Eye, EyeOff, CircleHelp, Pause, Play } from 'lucide-react';
 import { api, setSession } from '../api';
+import logo from '../assets/rats-logo.svg?no-inline';
+import scene from '../assets/login-scene.html?raw';
 
 export default function AuthGate({ onLoginSuccess }) {
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const help = useRef(null);
   const handleSubmit = async (e) => {
     e.preventDefault();
     const normalizedLogin = login.trim();
@@ -36,56 +41,20 @@ export default function AuthGate({ onLoginSuccess }) {
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#070d17] bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-acc/10 via-bg0 to-bg0">
-      <div className="w-full max-w-md bg-gradient-to-b from-[#122139]/95 to-[#09111e]/95 border border-line rounded-3xl p-7 sm:p-8 shadow-2xl backdrop-blur-xl">
-        <h1 className="text-xl font-bold text-white mb-6">Добро пожаловать</h1>
-
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div>
-            <label htmlFor="login" className="text-xs font-semibold text-muted block mb-1.5">Логин</label>
-            <div className="relative">
-              <User className="w-4 h-4 text-dim absolute left-3.5 top-3" />
-              <input
-                id="login"
-                name="login"
-                type="text"
-                value={login}
-                onChange={(e) => setLogin(e.target.value)}
-                placeholder="admin"
-                className="w-full bg-[#0a1628] border border-line2 rounded-xl pl-10 pr-4 py-2.5 text-sm outline-none focus:border-acc focus:ring-2 focus:ring-acc/20 text-white transition-all"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="password" className="text-xs font-semibold text-muted block mb-1.5">Пароль</label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-dim absolute left-3.5 top-3" />
-              <input
-                id="password"
-                name="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full bg-[#0a1628] border border-line2 rounded-xl pl-10 pr-4 py-2.5 text-sm outline-none focus:border-acc focus:ring-2 focus:ring-acc/20 text-white transition-all"
-              />
-            </div>
-          </div>
-
-          {error && <div className="text-xs text-bad font-medium mt-1">{error}</div>}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full mt-2 py-3 rounded-xl bg-gradient-to-r from-[#5b8cff] to-[#3d6bff] hover:brightness-110 font-bold text-sm text-white shadow-lg shadow-acc/30 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-          >
-            {loading ? 'Проверка...' : 'Войти в систему'}
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </form>
-      </div>
-    </div>
-  );
+  return <div className="rats-login">
+    <div className={`rats-login-scene${paused ? ' still' : ''}`} aria-hidden="true" dangerouslySetInnerHTML={{ __html: scene }} />
+    <header><div className="brand"><img src={logo} alt="" />RATS <span>ATS</span></div><button className="help" type="button" onClick={() => help.current.showModal()}><CircleHelp size={16} />Помощь</button></header>
+    <main><section className="panel" aria-labelledby="rats-title">
+      <div className="seal"><Lock size={24} /></div><h1 id="rats-title">Войти в аккаунт</h1><p>Добро пожаловать в RATS ATS</p>
+      <form onSubmit={handleSubmit}>
+        <label htmlFor="login">Логин</label><div className="field"><User size={19} /><input id="login" name="login" autoComplete="username" value={login} onChange={event => setLogin(event.target.value)} placeholder="Введите логин" /></div>
+        <label htmlFor="password">Пароль</label><div className="field"><Lock size={19} /><input id="password" name="password" type={visible ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} placeholder="Введите пароль" /><button type="button" aria-label={visible ? 'Скрыть пароль' : 'Показать пароль'} onClick={() => setVisible(value => !value)}>{visible ? <EyeOff size={19} /> : <Eye size={19} />}</button></div>
+        {error && <p role="alert">{error}</p>}
+        <button className="submit" type="submit" disabled={loading}>{loading ? 'Проверка...' : 'Войти в систему'}<ArrowRight size={19} /></button>
+      </form>
+      <div className="hint">Нет доступа? <button type="button" onClick={() => help.current.showModal()}>Как получить доступ</button></div>
+    </section></main>
+    <footer><span>© RATS ATS</span><button type="button" onClick={() => setPaused(value => !value)}>{paused ? <Play size={14} /> : <Pause size={14} />}{paused ? 'Включить анимацию' : 'Остановить анимацию'}</button></footer>
+    <dialog ref={help} aria-labelledby="help-title"><strong id="help-title">Помощь со входом</strong><p>Логин и пароль выдаёт администратор вашей АТС. Если вы забыли пароль или у вас ещё нет аккаунта, обратитесь к администратору.</p><button className="help" onClick={() => help.current.close()}>Понятно</button></dialog>
+  </div>;
 }

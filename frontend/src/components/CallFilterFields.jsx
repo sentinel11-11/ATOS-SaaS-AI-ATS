@@ -10,7 +10,7 @@ export function callFilterParams(filters) {
   return params;
 }
 
-export default function CallFilterFields({ value, onChange, options = {}, recordings = false, customer = true }) {
+export default function CallFilterFields({ value, onChange, options = {}, recordings = false, customer = true, personal = false }) {
   const set = (key) => (event) => onChange((current) => ({ ...current, [key]: event.target.value }));
   const style = 'bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white';
   const label = 'text-[11px] text-muted flex flex-col gap-1';
@@ -18,7 +18,7 @@ export default function CallFilterFields({ value, onChange, options = {}, record
     <label className={label}>Направление<select aria-label="Направление" className={style} value={value.direction} onChange={set('direction')}><option value="">Все направления</option><option value="out">Исходящие</option><option value="in">Входящие</option><option value="missed">Пропущенные входящие</option><option value="internal">Внутренние</option></select></label>
     <label className={label}>Результат<select aria-label="Результат" className={style} value={value.result} onChange={set('result')}><option value="">Все результаты</option><option value="reached">Дозвон — ответ сети</option><option value="not_reached">Не дозвон</option><option value="unknown">Ожидание / неизвестно</option></select></label>
     <label className={label}>Кто ответил (AMD)<select aria-label="Кто ответил (AMD)" className={style} value={value.answer_type || ''} onChange={set('answer_type')}><option value="">Все ответы</option><option value="robot">Вероятно робот</option><option value="human">Вероятно человек</option><option value="unknown">Не определено</option><option value="not_checked">Без проверки</option><option value="checking">Проверка выполняется</option></select></label>
-    <label className={label}>Оператор<select aria-label="Оператор" className={style} value={value.operator_id} onChange={set('operator_id')}><option value="">Все операторы</option>{(options.operators || []).map((operator) => <option key={operator.id} value={operator.id}>{operator.name}</option>)}</select></label>
+    <label className={label}>Оператор<select aria-label="Оператор" className={style} value={value.operator_id} onChange={set('operator_id')}><option value="">{personal ? 'Мои звонки' : 'Все операторы'}</option>{(options.operators || []).map((operator) => <option key={operator.id} value={operator.id}>{operator.name}</option>)}</select></label>
     <label className={label}>Номер из пула<select aria-label="Номер из пула" className={style} value={value.pool_number} onChange={set('pool_number')}><option value="">Все номера пула</option>{(options.numbers || []).map((item) => <option key={item.id} value={item.phone}>{item.phone}{item.label ? ` · ${item.label}` : ''}</option>)}</select></label>
     {customer && <label className={label}>Телефон клиента<input className={style} value={value.number} onChange={set('number')} placeholder="Номер или часть номера" /></label>}
     {recordings && <label className={label}>Запись<select aria-label="Запись" className={style} value={value.recording_state} onChange={set('recording_state')}><option value="">Все вызовы</option><option value="available">С записью</option><option value="missing">Без записи</option></select></label>}

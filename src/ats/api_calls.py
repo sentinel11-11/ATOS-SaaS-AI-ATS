@@ -60,11 +60,13 @@ def calls(
 
 @router.get("/incoming")
 def incoming(q: str = "", pg=Depends(pagination), p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import inbound_visible
+
     return page(
         db,
         TenantRepository(db, p.tenant_id)
         .query(InboundCall)
-        .where(InboundCall.phone.contains(q))
+        .where(InboundCall.phone.contains(q), inbound_visible(p))
         .order_by(InboundCall.created_at.desc()),
         *pg,
     )
@@ -76,7 +78,7 @@ def history(q: str = "", pg=Depends(pagination), p=Depends(principal), db=Depend
         db,
         TenantRepository(db, p.tenant_id)
         .query(HistoricalCall)
-        .where(or_(HistoricalCall.phone.contains(q), HistoricalCall.contact_name.ilike(f"%{q}%")))
+        .where(or_(HistoricalCall.phone.contains(q), HistoricalCall.contact_name.ilike(f"%{q}%")), p.role == "admin")
         .order_by(HistoricalCall.created_at.desc()),
         *pg,
     )
@@ -262,7 +264,14 @@ async def recording_upload(
 
 @router.get("/recordings/{recording_id}")
 def recording_download(recording_id: UUID, download: bool = False, p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import visible_attempt_ids
+
     row = TenantRepository(db, p.tenant_id).get(Recording, recording_id)
+    if p.role != "admin" and not db.scalar(select(Recording.id).where(
+        Recording.id == row.id, Recording.tenant_id == p.tenant_id,
+        Recording.attempt_id.in_(visible_attempt_ids(p)),
+    )):
+        raise Problem(404, "not_found")
     path = Path(settings().recordings_dir) / str(p.tenant_id) / row.storage_key
     if not path.is_file():
         raise Problem(404, "recording_file_missing")

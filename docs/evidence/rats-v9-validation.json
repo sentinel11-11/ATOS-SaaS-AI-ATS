@@ -1,0 +1,105 @@
+{
+  "adminTabs": [
+    "dashboard",
+    "campaigns",
+    "journal",
+    "numbers",
+    "acd",
+    "reports",
+    "settings"
+  ],
+  "operators": [
+    {
+      "name": "alice",
+      "tabs": [
+        "dashboard",
+        "campaigns",
+        "journal",
+        "numbers",
+        "acd"
+      ],
+      "calls": 4
+    },
+    {
+      "name": "bob",
+      "tabs": [
+        "dashboard",
+        "campaigns",
+        "journal",
+        "numbers",
+        "acd"
+      ],
+      "calls": 4
+    }
+  ],
+  "liveTransitions": [
+    "ringing",
+    "answered",
+    "completed"
+  ],
+  "campaignMovedAfterServerEvent": true,
+  "errors": [],
+  "policyErrors": [],
+  "base_revision": "2869b13",
+  "backend_tests": 619,
+  "frontend_tests": 112,
+  "build": "passed",
+  "operator_editor": {
+    "baseline": false,
+    "cpuSlowdown": 4,
+    "operatorCount": 100,
+    "amoEmployeeCount": 1000,
+    "typingMs": 1345,
+    "scriptSeconds": 0.17729000000000006,
+    "taskSeconds": 1.352332,
+    "frameDelaysMs": [
+      7.599999999627471,
+      4.900000000372529,
+      5.2999999998137355,
+      15.899999999906868,
+      4.100000000093132,
+      23.700000000186265,
+      9.100000000093132,
+      10.900000000372529,
+      7.199999999720603,
+      9.299999999813735,
+      13.5,
+      8.200000000186265,
+      11.899999999906868,
+      10.300000000279397,
+      25.5,
+      5.400000000372529,
+      8.200000000186265,
+      17.700000000186265,
+      6.600000000093132,
+      5,
+      5.5,
+      9.399999999906868,
+      18.5,
+      6.7000000001862645,
+      12.100000000093132,
+      7.600000000093132,
+      7.600000000093132,
+      5.800000000279397,
+      12.100000000093132,
+      9,
+      8.100000000093132,
+      21,
+      5.5,
+      9.899999999906868,
+      6.300000000279397,
+      11.600000000093132,
+      17,
+      5.800000000279397,
+      4.7999999998137355,
+      8.199999999720603,
+      5.7999999998137355,
+      5.399999999906868
+    ],
+    "longTasksMs": [],
+    "domNodes": 4982,
+    "saved": true,
+    "javascriptErrors": [],
+    "saveRequests": 1
+  }
+}

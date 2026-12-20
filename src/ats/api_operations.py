@@ -34,7 +34,9 @@ router = APIRouter(prefix="/api/v1/workspace", tags=["operations"])
 
 @router.get("/dashboard")
 def dashboard(p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import attempt_visible, visible_attempt_ids, visible_campaign_ids
     from ats.connections import settings_for_tenant
+    from ats.models import CampaignItem
 
     config = settings_for_tenant(db, p.tenant_id)
     counts = {}
@@ -42,22 +44,33 @@ def dashboard(p=Depends(principal), db=Depends(session)):
         query = select(func.count()).select_from(model).where(model.tenant_id == p.tenant_id)
         if model in {Contact, Campaign}:
             query = query.where(~model.archived)
+        if model == Attempt:
+            query = query.where(attempt_visible(p))
+        if model == Campaign:
+            query = query.where(Campaign.id.in_(visible_campaign_ids(p)))
+        if model == Contact and p.role != "admin":
+            query = query.where(Contact.id.in_(select(CampaignItem.contact_id).join(
+                Attempt, (Attempt.item_id == CampaignItem.id) & (Attempt.tenant_id == CampaignItem.tenant_id),
+            ).where(CampaignItem.tenant_id == p.tenant_id, Attempt.id.in_(visible_attempt_ids(p)))))
         counts[key] = db.scalar(query)
     counts["active"] = db.scalar(
         select(func.count())
         .select_from(Attempt)
-        .where(Attempt.tenant_id == p.tenant_id, Attempt.status.in_(ACTIVE))
+        .where(Attempt.tenant_id == p.tenant_id, Attempt.status.in_(ACTIVE), attempt_visible(p))
     )
     counts["unknown"] = db.scalar(
         select(func.count())
         .select_from(Attempt)
-        .where(Attempt.tenant_id == p.tenant_id, Attempt.status == "unknown")
+        .where(Attempt.tenant_id == p.tenant_id, Attempt.status == "unknown", attempt_visible(p))
     )
     counts["callable"] = db.scalar(
         select(func.count())
         .select_from(Contact)
         .where(
-            Contact.tenant_id == p.tenant_id, Contact.consent, ~Contact.blocked, ~Contact.archived
+            Contact.tenant_id == p.tenant_id, Contact.consent, ~Contact.blocked, ~Contact.archived,
+            True if p.role == "admin" else Contact.id.in_(select(CampaignItem.contact_id).join(
+                Attempt, (Attempt.item_id == CampaignItem.id) & (Attempt.tenant_id == CampaignItem.tenant_id),
+            ).where(CampaignItem.tenant_id == p.tenant_id, Attempt.id.in_(visible_attempt_ids(p)))),
         )
     )
     tenant = db.get(Tenant, p.tenant_id)
@@ -93,8 +106,10 @@ def reports(
     p=Depends(principal),
     db=Depends(session),
 ):
+    from ats.call_visibility import attempt_visible
+
     query = dated(
-        select(Attempt).where(Attempt.tenant_id == p.tenant_id), Attempt.created_at, since, until
+        select(Attempt).where(Attempt.tenant_id == p.tenant_id, attempt_visible(p)), Attempt.created_at, since, until
     ).subquery()
     statuses = dict(db.execute(select(query.c.status, func.count()).group_by(query.c.status)).all())
     days = db.execute(

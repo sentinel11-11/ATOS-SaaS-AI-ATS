@@ -5,7 +5,6 @@ import {
   BarChart3,
   CheckCircle2,
   Clock3,
-  Filter,
   Hash,
   PhoneCall,
   RefreshCw,
@@ -70,7 +69,7 @@ function Empty({ children = 'Нет данных за выбранный пер�
 function Kpi({ label, value, hint, color = 'text-white', delta }) {
   const positive = asNumber(delta) >= 0;
   return (
-    <div className="glass-panel rounded-2xl p-4 min-h-[104px] flex flex-col justify-between">
+    <div className="metric9 glass-panel rounded-2xl p-4 min-h-[104px] flex flex-col justify-between">
       <span className="text-[11px] uppercase tracking-wide text-muted">{label}</span>
       <div className="flex items-end justify-between gap-2">
         <strong className={`text-2xl leading-none font-bold ${color}`}>{value}</strong>
@@ -106,7 +105,7 @@ function AnalyticsFilters({ range, setRange, periodKind, setPeriodKind, draftFil
     if (kind !== 'custom') setRange(rangeFor(kind));
   };
   return (
-    <div className="glass-panel rounded-2xl p-3 flex flex-col gap-3">
+    <div className="filter8 glass-panel rounded-2xl p-3 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
           {[['today', 'Сегодня'], ['week', '7 дней'], ['month', '30 дней'], ['year', '12 месяцев'], ['custom', 'Период']].map(([kind, label]) => (
@@ -115,9 +114,13 @@ function AnalyticsFilters({ range, setRange, periodKind, setPeriodKind, draftFil
             </button>
           ))}
         </div>
-        <span className="text-[11px] text-dim flex items-center gap-1.5"><Filter className="w-3.5 h-3.5" /> Все данные из журнала звонков</span>
+        <button type="button" className="reset8" onClick={() => {
+          setPeriodKind('month');
+          setRange(rangeFor('month'));
+          setDraftFilters({ ...initialCallFilters, min_attempts: 10 });
+        }}>Сбросить</button>
       </div>
-      <div className="call-filters">
+      <div className="call-filters filters8">
         <label className="text-[11px] text-muted flex flex-col gap-1">
           От
           <input type="date" value={range.from} onChange={(event) => { setPeriodKind('custom'); setRange((current) => ({ ...current, from: event.target.value })); }} className="bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white" />
@@ -127,9 +130,9 @@ function AnalyticsFilters({ range, setRange, periodKind, setPeriodKind, draftFil
           <input type="date" value={range.to} onChange={(event) => { setPeriodKind('custom'); setRange((current) => ({ ...current, to: event.target.value })); }} className="bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white" />
         </label>
         <CallFilterFields value={draftFilters} onChange={setDraftFilters} options={options} customer={false} />
-        <label className="text-[11px] text-muted flex flex-col gap-1">Минимум попыток для сравнения<input type="number" min="1" max="100000" value={draftFilters.min_attempts} onChange={(event) => setDraftFilters((current) => ({...current, min_attempts: event.target.value}))} className="bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white w-28" /></label>
-        <span role="status" className="filter-status text-[11px] text-dim">{updating ? 'Обновление…' : 'Фильтры применяются автоматически'}</span>
+        <label className="text-[11px] text-muted flex flex-col gap-1">Минимум попыток<input type="number" min="1" max="100000" value={draftFilters.min_attempts} onChange={(event) => setDraftFilters((current) => ({...current, min_attempts: event.target.value}))} className="bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white w-28" /></label>
       </div>
+      <span role="status" className="sr-only">{updating ? 'Обновление…' : 'Фильтры применяются автоматически'}</span>
     </div>
   );
 }
@@ -174,7 +177,7 @@ function EmployeeReport({ report }) {
   return (
     <div>
       <div className="rounded-xl bg-[#0b1728] border border-line/70 p-4 mb-4"><div className="text-xs text-muted">Средний сотрудник</div><div className="grid grid-cols-2 md:grid-cols-6 gap-3 mt-3 text-xs"><div><b className="text-white text-lg">{number(average.calls)}</b><span className="block text-dim">успешных звонков</span></div><div><b className="text-white text-lg">{number(average.incoming_successful)}</b><span className="block text-dim">входящих</span></div><div><b className="text-white text-lg">{number(average.outgoing_successful)}</b><span className="block text-dim">исходящих</span></div><div><b className="text-white text-lg">{number(average.calls_per_day, 1)}</b><span className="block text-dim">звонков в день</span></div><div><b className="text-white text-lg">{number(average.calls_per_hour, 2)}</b><span className="block text-dim">в час (24 ч)</span></div><div><b className="text-white text-lg">{number(average.load_percent, 1)}%</b><span className="block text-dim">загрузка</span></div></div></div>
-      {!employees.length ? <Empty>Рейтинг появится после звонков, назначенных сотрудникам</Empty> : <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-muted"><th className="py-2 w-10">№</th><th>Сотрудник</th><th>Всего успешных</th><th>Входящих</th><th>Исходящих</th><th>Звонков в день</th><th>В час (24 ч)</th><th>Загрузка</th></tr></thead><tbody>{employees.map((row) => <tr key={row.id} className={`border-b border-line/40 ${row.above_average ? 'bg-acc/5' : ''}`}><td className="py-3 text-dim">{row.rank}</td><td><div className="text-white font-semibold">{row.name}</div><div className="text-[11px] text-dim">{row.extension}</div></td><td className="text-white font-semibold">{number(row.total_successful)}</td><td>{number(row.incoming_successful)}</td><td>{number(row.outgoing_successful)}</td><td>{number(row.calls_per_day, 1)}</td><td>{number(row.calls_per_hour, 2)}</td><td><div className="flex items-center gap-2"><div className="w-20 h-1.5 bg-[#10213a] rounded-full overflow-hidden"><div className="h-full bg-acc2 rounded-full" style={{ width: `${Math.min(100, asNumber(row.load_percent))}%` }} /></div><span>{number(row.load_percent, 1)}%</span></div></td></tr>)}</tbody></table></div>}
+      {!employees.length ? <Empty>Рейтинг появится после звонков, назначенных сотрудникам</Empty> : <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-muted"><th className="py-2 w-10">№</th><th>Сотрудник</th><th>Всего успешных</th><th>Входящих</th><th>Исходящих</th><th>Звонков в день</th><th>В час (24 ч)</th><th>Загрузка</th></tr></thead><tbody>{employees.map((row) => <tr key={row.id} className={`border-b border-line/40 ${row.above_average ? 'bg-acc/5' : ''}`}><td className="py-3 text-dim">{row.rank}</td><td><div className="text-white font-semibold">{row.name}</div><div className="text-[11px] text-dim">{row.extension}</div></td><td className="text-white font-semibold">{number(row.total_successful)}</td><td>{number(row.incoming_successful)}</td><td>{number(row.outgoing_successful)}</td><td>{number(row.calls_per_day, 1)}</td><td>{number(row.calls_per_hour, 2)}</td><td><div className="flex items-center gap-2"><div className="track9 w-20 h-1.5 bg-[#10213a] rounded-full overflow-hidden"><div className="h-full bg-acc2 rounded-full" style={{ width: `${Math.min(100, asNumber(row.load_percent))}%` }} /></div><span>{number(row.load_percent, 1)}%</span></div></td></tr>)}</tbody></table></div>}
     </div>
   );
 }
@@ -238,13 +241,13 @@ export default function Reports({ refreshKey }) {
   const periodText = report?.period ? `${report.period.from} — ${report.period.to}` : `${range.from} — ${range.to}`;
 
   return (
-    <div className="flex flex-col gap-5 animate-in fade-in duration-200">
-      <div className="flex items-start justify-between gap-3 flex-wrap"><div><h1 className="text-xl font-bold text-white">Статистика и аналитика звонков</h1><p className="text-xs text-muted mt-1">Период: {periodText} · {report?.period?.timezone || 'часовой пояс организации'}</p></div><ExportMenu path="/api/v2/export/analytics" query={callFilterParams(draft).toString()} disabled={!!filterError} /></div>
+    <div className="rats-work rats-reports flex flex-col gap-5">
+      <div className="flex items-start justify-between gap-3 flex-wrap"><div><h1 className="text-xl font-bold text-white">Отчёты</h1><p className="text-xs text-muted mt-1">Период: {periodText} · {report?.period?.timezone || 'часовой пояс организации'}</p></div><ExportMenu path="/api/v2/export/analytics" query={callFilterParams(draft).toString()} disabled={!!filterError} /></div>
       <AnalyticsFilters range={range} setRange={setRange} periodKind={periodKind} setPeriodKind={setPeriodKind} draftFilters={draftFilters} setDraftFilters={setDraftFilters} updating={loading || pending} options={options} />
       {error && <div role="alert" className="rounded-xl border border-bad/30 bg-bad/10 text-bad text-xs px-4 py-3">{error}</div>}
       {loading && !report ? <div className="text-center py-16 text-muted"><RefreshCw className="w-5 h-5 animate-spin mx-auto mb-3" />Загрузка аналитики...</div> : report && <>
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3"><Kpi label="Всего звонков" value={number(summary.total)} delta={delta.total} /><Kpi label="Ответов сети" value={number(summary.network_answers)} hint={`${number(summary.network_answer_rate, 1)}% от всех вызовов`} color="text-ok" delta={delta.successful} /><Kpi label="Пропущенных входящих" value={number(summary.missed)} color="text-bad" delta={delta.missed} /><Kpi label="Входящих" value={number(summary.incoming)} color="text-cy" /><Kpi label="Исходящих" value={number(summary.outgoing)} color="text-acc2" /><Kpi label="Номеров в пуле" value={number(report.pool_summary?.numbers)} color="text-warn" /></div>
-        <div className="flex flex-wrap gap-1 border-b border-line">{TABS.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setActiveTab(id)} className={`px-4 py-3 text-xs font-semibold whitespace-nowrap flex items-center gap-2 border-b-2 transition-colors ${activeTab === id ? 'text-acc2 border-acc2' : 'text-muted border-transparent hover:text-white'}`}><Icon className="w-4 h-4" /> {label}</button>)}</div>
+        <div className="tabs8 flex flex-wrap gap-1 border-b border-line">{TABS.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setActiveTab(id)} className={`px-4 py-3 text-xs font-semibold whitespace-nowrap flex items-center gap-2 border-b-2 transition-colors ${activeTab === id ? 'text-acc2 border-acc2' : 'text-muted border-transparent hover:text-white'}`}><Icon className="w-4 h-4" /> {label}</button>)}</div>
         <div className="glass-panel p-5 md:p-6 rounded-2xl">{activeTab === 'count' && <CountReport report={report} />}{activeTab === 'direction' && <DirectionReport report={report} />}{activeTab === 'employees' && <EmployeeReport report={report} />}{activeTab === 'numbers' && <NumberReport report={report} />}{activeTab === 'hours' && <HourReport report={report} />}</div>
         <div className="flex items-center gap-2 text-[11px] text-dim"><CheckCircle2 className="w-3.5 h-3.5 text-ok" /> Данные из текущего журнала звонков. Пересчёт учитывает часовой пояс организации и сравнивает период с предыдущим аналогичным периодом.</div>
       </>}

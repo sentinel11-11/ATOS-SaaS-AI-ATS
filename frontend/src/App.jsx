@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useLiveUpdates } from './useLiveUpdates';
-import { api, getToken, getUser, setSession } from './api';
+import { api, getToken, getUser, setSession, invalidateApiCache } from './api';
 import { useSSE } from './useSSE';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
@@ -10,16 +10,12 @@ import AuthGate from './pages/AuthGate';
 import Dashboard from './pages/Dashboard';
 import Campaigns from './pages/Campaigns';
 import Journal from './pages/Journal';
-import Contacts from './pages/Contacts';
 import NumberPool from './pages/NumberPool';
 import Operators from './pages/Operators';
-import Templates from './pages/Templates';
-import Blacklist from './pages/Blacklist';
 import Reports from './pages/Reports';
 import Settings from './pages/Settings';
-import AdminLogs from './pages/AdminLogs';
 
-const ADMIN_TABS = new Set(['templates', 'reports', 'settings', 'admin-logs']);
+const ADMIN_TABS = new Set(['reports', 'settings']);
 
 export default function App() {
   const [user, setUser] = useState(() => getUser());
@@ -30,6 +26,17 @@ export default function App() {
   const [activeCallIds, setActiveCallIds] = useState(() => new Set());
   const [refreshKey, setRefreshKey] = useState(0);
   const [restoring, setRestoring] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [campaignCreateRequest,setCampaignCreateRequest] = useState(0);
+  const isAdmin = user?.role === 'admin';
+  const clearWorkspace = useCallback(() => {
+    setActiveCallIds(new Set());
+    setOpStatus('');
+    setToasts([]);
+    setMenuOpen(false);
+    setCampaignCreateRequest(0);
+    setActiveTab('dashboard');
+  }, []);
 
   // Never carry an administrator-only page into an operator session. This can
   // happen when an admin logs out while Settings is open and another user logs
@@ -57,12 +64,13 @@ export default function App() {
 
   useEffect(() => {
     const handleUnauthorized = () => {
+      clearWorkspace();
       setUser(null);
       setToken('');
     };
     window.addEventListener('ats_unauthorized', handleUnauthorized);
     return () => window.removeEventListener('ats_unauthorized', handleUnauthorized);
-  }, []);
+  }, [clearWorkspace]);
 
   // Repair sessions created by older builds that stored only the role.
   useEffect(() => {
@@ -145,7 +153,7 @@ export default function App() {
       if (mine?.status) setOpStatus(mine.status);
     });
     return () => { active = false; };
-  }, [user]);
+  }, [user, refreshKey]);
 
   const handleOperatorStatus = useCallback(async (status) => {
     const res = await api('/operators/status', { body: { status } });
@@ -164,15 +172,15 @@ export default function App() {
       return;
     }
     setSession('', null);
+    clearWorkspace();
     setUser(null);
     setToken('');
-    setActiveTab('dashboard');
   };
 
   const handleLoginSuccess = (usr) => {
+    clearWorkspace();
     setUser(usr);
     setToken(getToken());
-    setActiveTab('dashboard');
   };
 
   if (restoring) {
@@ -186,51 +194,48 @@ export default function App() {
   const renderTabContent = () => {
     switch (activeTab) {
       case 'dashboard':
-        return <Dashboard onNavigate={setActiveTab} refreshKey={refreshKey} />;
+        return <Dashboard onNavigate={setActiveTab} refreshKey={refreshKey} isAdmin={isAdmin} onCreateCampaign={() => {setActiveTab('campaigns');setCampaignCreateRequest(value => value+1);}} />;
       case 'campaigns':
-        return <Campaigns addToast={addToast} refreshKey={refreshKey} />;
+        return <Campaigns addToast={addToast} refreshKey={refreshKey} isAdmin={isAdmin} createRequest={campaignCreateRequest} onCreateRequestHandled={() => setCampaignCreateRequest(0)} />;
       case 'journal':
-        return <Journal addToast={addToast} refreshKey={refreshKey} />;
-      case 'contacts':
-        return <Contacts addToast={addToast} refreshKey={refreshKey} />;
+        return <Journal addToast={addToast} refreshKey={refreshKey} isAdmin={isAdmin} />;
       case 'numbers':
-        return <NumberPool addToast={addToast} refreshKey={refreshKey} />;
+        return <NumberPool addToast={addToast} refreshKey={refreshKey} isAdmin={isAdmin} />;
       case 'acd':
         return <Operators addToast={addToast} refreshKey={refreshKey} isAdmin={user?.role === 'admin'} />;
-      case 'templates':
-        return <Templates addToast={addToast} refreshKey={refreshKey} />;
-      case 'blacklist':
-        return <Blacklist addToast={addToast} refreshKey={refreshKey} />;
       case 'reports':
         return <Reports addToast={addToast} refreshKey={refreshKey} />;
       case 'settings':
-        return <Settings addToast={addToast} />;
-      case 'admin-logs':
-        return <AdminLogs addToast={addToast} refreshKey={refreshKey} />;
+        return <Settings addToast={addToast} refreshKey={refreshKey} />;
       default:
         return <Dashboard onNavigate={setActiveTab} refreshKey={refreshKey} />;
     }
   };
 
   return (
-    <div className="flex min-h-screen bg-[#070d17] text-[#eef4ff] font-sans">
+    <div className="rats-shell">
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         user={user}
         onLogout={handleLogout}
+        menuOpen={menuOpen}
+        onCloseMenu={() => setMenuOpen(false)}
       />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="work">
         <Topbar
           user={user}
           opStatus={opStatus}
           onStatusChange={handleOperatorStatus}
           activeCallsCount={activeCallIds.size}
+          activeTab={activeTab}
+          onOpenMenu={() => setMenuOpen(true)}
         />
 
-        <main className="workspace-main flex-1 min-w-0 p-3 md:p-6 max-w-[1500px] w-full mx-auto">
-          {renderTabContent()}
+        <main className="workspace-main">
+          <div className="tools"><span>{isAdmin ? 'Рабочее пространство' : 'Моё рабочее пространство'}</span><button type="button" onClick={() => {invalidateApiCache();refreshVisibleData();}}>Обновить данные</button></div>
+          <section className="rats-content">{renderTabContent()}</section>
         </main>
       </div>
 

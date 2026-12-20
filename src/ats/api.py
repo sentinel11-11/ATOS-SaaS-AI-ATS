@@ -470,10 +470,12 @@ def patch_contact(
 
 @app.get("/api/v1/campaigns")
 def campaigns(p=Depends(principal), db=Depends(session), offset: int = 0):
+    from ats.call_visibility import visible_campaign_ids
+
     return db.scalars(
         TenantRepository(db, p.tenant_id)
         .query(Campaign)
-        .where(~Campaign.archived, Campaign.status != "completed")
+        .where(~Campaign.archived, Campaign.status != "completed", Campaign.id.in_(visible_campaign_ids(p)))
         .order_by(Campaign.created_at.desc())
         .offset(max(0, offset))
         .limit(100)
@@ -524,9 +526,12 @@ def campaign_state(
 
 @app.get("/api/v1/attempts")
 def attempts(p=Depends(principal), db=Depends(session), offset: int = 0):
+    from ats.call_visibility import attempt_visible
+
     return db.scalars(
         TenantRepository(db, p.tenant_id)
         .query(Attempt)
+        .where(attempt_visible(p))
         .order_by(Attempt.created_at.desc())
         .offset(max(0, offset))
         .limit(100)

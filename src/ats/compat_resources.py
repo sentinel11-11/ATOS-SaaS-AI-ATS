@@ -224,6 +224,8 @@ def numbers(
     p=Depends(principal),
     db=Depends(session),
 ):
+    from ats.call_visibility import attempt_visible
+
     repo = TenantRepository(db, p.tenant_id)
     tenant, timestamp = db.get(Tenant, p.tenant_id), now()
     day_start = timestamp.astimezone(ZoneInfo(tenant.timezone)).replace(
@@ -251,7 +253,7 @@ def numbers(
             .outerjoin(
                 Attempt,
                 (Attempt.tenant_id == CallerNumber.tenant_id)
-                & (Attempt.caller_number == CallerNumber.phone),
+                & (Attempt.caller_number == CallerNumber.phone) & attempt_visible(p),
             )
             .where(CallerNumber.tenant_id == p.tenant_id, CallerNumber.id.in_([r.id for r in rows]))
             .group_by(CallerNumber.id, CallerNumber.phone)
@@ -380,11 +382,14 @@ def operator_projection(op, user, p=None):
 
 
 def acd_state(p, db):
+    from ats.call_visibility import operator_ids
+
     repo = TenantRepository(db, p.tenant_id)
     operators = [operator_projection(op, user, p) for op, user in db.execute(
         select(Operator, User).join(
             User, (User.id == Operator.user_id) & (User.tenant_id == Operator.tenant_id)
-        ).where(Operator.tenant_id == p.tenant_id, User.active, User.role == "operator")
+        ).where(Operator.tenant_id == p.tenant_id, User.active, User.role == "operator",
+                True if p.role == "admin" else User.id == p.user_id)
         .order_by(User.login)
     )]
     timestamp = now()
@@ -397,7 +402,9 @@ def acd_state(p, db):
             repo.query(QueueEntry).add_columns(Attempt).join(
                 Attempt, (Attempt.id == QueueEntry.attempt_id)
                 & (Attempt.tenant_id == QueueEntry.tenant_id)
-            ).where(QueueEntry.status == "waiting").order_by(QueueEntry.created_at).limit(1000)
+            ).where(QueueEntry.status == "waiting",
+                    True if p.role == "admin" else QueueEntry.operator_id.in_(operator_ids(p)))
+            .order_by(QueueEntry.created_at).limit(1000)
         )
     ]
     return {"ok": True, "operators": operators, "acd": queue}

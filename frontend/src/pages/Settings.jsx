@@ -319,7 +319,7 @@ export default function Settings({ addToast, refreshKey }) {
   };
 
   return (
-    <div className="flex flex-col gap-6 animate-in fade-in duration-200 pb-12">
+    <div className="rats-work rats-settings flex flex-col gap-6 pb-12">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-white">Системные настройки и Провайдеры</h1>

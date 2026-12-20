@@ -6,12 +6,12 @@ export default function Modal({ isOpen, onClose, title, children, wide = false, 
   if (!isOpen) return null;
 
   return (
-    <div className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#040911]/70 overflow-y-auto animate-in fade-in duration-200 ${blurBackdrop ? 'backdrop-blur-md' : ''}`}>
+    <div className={`rats-modal-layer fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#040911]/70 overflow-y-auto animate-in fade-in duration-200 ${blurBackdrop ? 'backdrop-blur-md' : ''}`}>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`w-full bg-gradient-to-b from-[#10223c] to-[#0b1830] border border-[#2b4c73] rounded-2xl p-6 shadow-2xl relative my-auto animate-in zoom-in-95 duration-200 ${
+        className={`rats-modal w-full bg-gradient-to-b from-[#10223c] to-[#0b1830] border border-[#2b4c73] rounded-2xl p-6 shadow-2xl relative my-auto animate-in zoom-in-95 duration-200 ${
           wide ? 'max-w-4xl' : 'max-w-2xl'
         }`}
       >

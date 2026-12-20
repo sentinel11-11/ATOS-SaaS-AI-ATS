@@ -51,7 +51,7 @@ it('automatically applies journal filters and exports them from one format menu'
 it('paginates on the server, resets the page after automatic filtering and exports the selection immediately',async()=>{
   mockApi();render(<Journal />);await screen.findByText('Клиент');
   fireEvent.click(screen.getByRole('button',{name:'Далее'}));
-  await waitFor(()=>expect(api).toHaveBeenLastCalledWith('/calls',expect.objectContaining({body:expect.objectContaining({offset:100})})));
+  await waitFor(()=>expect(api).toHaveBeenLastCalledWith('/calls',expect.objectContaining({body:expect.objectContaining({offset:50})})));
   fireEvent.change(screen.getByLabelText('Результат'),{target:{value:'reached'}});
   fireEvent.click(screen.getByRole('button',{name:'Экспорт',exact:true}));
   fireEvent.click(screen.getByRole('menuitem',{name:'CSV',exact:true}));
@@ -84,7 +84,7 @@ it('applies number, operator, result and minimum sample size to the report and b
   fireEvent.change(screen.getByLabelText('Номер из пула'),{target:{value:'+79990001001'}});
   fireEvent.change(screen.getByLabelText('Оператор'),{target:{value:'operator-one'}});
   fireEvent.change(screen.getByLabelText('Результат'),{target:{value:'reached'}});
-  fireEvent.change(screen.getByLabelText('Минимум попыток для сравнения'),{target:{value:'25'}});
+  fireEvent.change(screen.getByLabelText('Минимум попыток'),{target:{value:'25'}});
   await waitFor(()=>{
     const path=api.mock.calls.filter(([url])=>url.startsWith('/analytics?')).at(-1)[0];
     expect(new URL(path,'https://ats.example.invalid').searchParams.get('min_attempts')).toBe('25');
@@ -98,6 +98,15 @@ it('applies number, operator, result and minimum sample size to the report and b
     expect(url.searchParams.get('result')).toBe('reached');
     expect(url.searchParams.get('min_attempts')).toBe('25');
   }
+  fireEvent.click(screen.getByRole('button',{name:'Сбросить',exact:true}));
+  await waitFor(()=>{
+    const path=api.mock.calls.filter(([url])=>url.startsWith('/analytics?')).at(-1)[0];
+    const params=new URL(path,'https://ats.example.invalid').searchParams;
+    expect(params.has('operator_id')).toBe(false);
+    expect(params.has('result')).toBe(false);
+    expect(params.has('pool_number')).toBe(false);
+    expect(params.get('min_attempts')).toBe('10');
+  });
 });
 
 it('keeps the player mounted and export usable while live invalidations arrive',async()=>{

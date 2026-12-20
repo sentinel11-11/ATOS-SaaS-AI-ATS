@@ -1,26 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useAutoCallFilters, useCallData } from '../useCallData';
 import TimelineModal from '../components/TimelineModal';
 import RecordingPlayer from '../components/RecordingPlayer';
 import ExportMenu from '../components/ExportMenu';
 import AnswerBadge from '../components/AnswerBadge';
-import AdaptiveTable from '../components/AdaptiveTable';
 import CallFilterFields, { callFilterParams, initialCallFilters } from '../components/CallFilterFields';
 
 const defaults = { ...initialCallFilters, from: '', to: '', q: '', scope: 'all', only_campaigns: false, campaign_id: '' };
 const directions = { out: 'Исходящий', in: 'Входящий', internal: 'Внутренний' };
 const outcomes = { reached: 'Дозвон', not_reached: 'Не дозвон', unknown: 'Ожидание / неизвестно' };
 
-export default function Journal({ addToast, refreshKey }) {
+export default function Journal({ addToast, refreshKey, isAdmin=true }) {
   const [draft, setDraft] = useState(defaults);
   const { filters, error: filterError, pending } = useAutoCallFilters(draft);
   const [options, setOptions] = useState({});
   const [page, setPage] = useState({ query: '', offset: 0 });
   const [timelineCallId, setTimelineCallId] = useState(null);
   const [reload, setReload] = useState(0);
-  const limit = 100;
+  const limit = 50;
 
   useEffect(() => {
     let active = true;
@@ -44,40 +42,33 @@ export default function Journal({ addToast, refreshKey }) {
     if (result?.ok) { addToast?.(`Скрыто записей: ${result.cleared || 0}`, 'ok'); setPage({ query, offset: 0 }); setReload((value) => value + 1); }
     else addToast?.(result?.error === 'active_calls_must_be_reconciled' ? 'Сначала завершите активные вызовы' : 'Ошибка очистки журнала', 'err');
   };
-  const timestamp = (value) => value ? new Date(value).toLocaleString('ru-RU', { timeZone: timezone }) : '—';
-  const field = 'bg-[#0b1728] border border-line rounded-lg px-2.5 py-2 text-xs text-white';
-  return <div className="flex flex-col gap-5 animate-in fade-in duration-200">
-    <div className="flex items-center justify-between flex-wrap gap-3">
-      <div><h1 className="text-xl font-bold text-white">Журнал звонков</h1><p className="text-xs text-muted">Часовой пояс: {timezone}. Экспорт содержит всю выборку по применённым фильтрам.</p></div>
-      <div className="flex gap-2 flex-wrap">
-        <button onClick={clear} className="px-3 py-2 rounded-xl bg-line/60 text-xs text-muted flex items-center gap-1"><Trash2 className="w-4 h-4" />Очистить журнал</button>
-        <ExportMenu path="/api/v2/export/calls" query={callFilterParams(draft).toString()} disabled={!!filterError} />
-      </div>
-    </div>
-    <form onSubmit={(event) => event.preventDefault()} className="call-filters glass-panel p-4 rounded-2xl">
-      <label className="text-[11px] text-muted flex flex-col gap-1">От<input type="date" className={field} value={draft.from} onChange={(e) => setDraft((s) => ({...s,from:e.target.value}))} /></label>
-      <label className="text-[11px] text-muted flex flex-col gap-1">До<input type="date" className={field} value={draft.to} onChange={(e) => setDraft((s) => ({...s,to:e.target.value}))} /></label>
-      <CallFilterFields value={draft} onChange={setDraft} options={options} recordings />
-      <label className="text-[11px] text-muted flex flex-col gap-1">Поиск по имени или номеру<input className={field} value={draft.q} onChange={(e) => setDraft((s) => ({...s,q:e.target.value}))} /></label>
-      <label className="text-[11px] text-muted flex flex-col gap-1">Область<select className={field} value={draft.scope} onChange={(e) => setDraft((s) => ({...s,scope:e.target.value}))}><option value="all">Все звонки</option><option value="external">Внешние</option><option value="internal">Внутренние</option><option value="mine">Мои звонки</option></select></label>
-      <label className="text-[11px] text-muted flex flex-col gap-1">ID кампании<input className={field} value={draft.campaign_id} onChange={(e) => setDraft((s) => ({...s,campaign_id:e.target.value}))} placeholder="Необязательно" /></label>
-      <label className="text-xs text-muted flex gap-2 pb-2"><input type="checkbox" checked={draft.only_campaigns} onChange={(e) => setDraft((s) => ({...s,only_campaigns:e.target.checked}))} />Только кампании</label>
-      <div className="filter-actions"><button type="button" onClick={reset} className="px-3 py-2 rounded-lg bg-line text-muted text-xs">Сбросить</button>
-      <span role="status" className="text-[11px] text-dim">{pending || loading ? 'Обновление…' : 'Фильтры применяются автоматически'}</span></div>
+  const pagination = (top=false) => <div className="pager"><span>{total ? `${offset+1}–${Math.min(offset+limit,total)}` : '0'} из {total}</span><div className="actions"><button type="button" aria-label={top?'Предыдущая страница':'Назад'} disabled={loading||pending||offset===0} onClick={()=>setPage({query,offset:Math.max(0,offset-limit)})}>← Назад</button><button type="button" aria-label={top?'Следующая страница':'Далее'} disabled={loading||pending||offset+limit>=total} onClick={()=>setPage({query,offset:offset+limit})}>Далее →</button></div></div>;
+  return <div className="rats-journal">
+    <div className="row"><div><h1>Журнал звонков</h1><small>{isAdmin?'Все операторы организации':'Только мои звонки'} · {timezone}</small></div><div className="actions">{isAdmin&&<button type="button" onClick={clear} className="del">Очистить журнал</button>}<ExportMenu path="/api/v2/export/calls" query={callFilterParams(draft).toString()} disabled={!!filterError}/></div></div>
+    <form onSubmit={event=>event.preventDefault()} className="fields card">
+      <label>Клиент<input aria-label="Поиск по имени или номеру" value={draft.q} onChange={event=>setDraft(current=>({...current,q:event.target.value}))} placeholder="Поиск по имени или номеру"/></label>
+      <label>От<input type="date" value={draft.from} onChange={event=>setDraft(current=>({...current,from:event.target.value}))}/></label>
+      <label>До<input type="date" value={draft.to} onChange={event=>setDraft(current=>({...current,to:event.target.value}))}/></label>
+      <CallFilterFields value={draft} onChange={setDraft} options={options} customer={false} recordings personal={!isAdmin}/>
+      <div className="line"><button type="button" onClick={reset}>Сбросить</button><span className="filter-status" role="status">{pending||loading?'Обновление…':''}</span><details className="journal-extra"><summary>Дополнительно</summary><div className="edit">
+        <label>Телефон клиента<input value={draft.number} onChange={event=>setDraft(current=>({...current,number:event.target.value}))} placeholder="Номер или часть номера"/></label>
+        <label>Область<select value={draft.scope} onChange={event=>setDraft(current=>({...current,scope:event.target.value}))}><option value="all">{isAdmin?'Все звонки':'Мои звонки'}</option><option value="external">Внешние</option><option value="internal">Внутренние</option>{isAdmin&&<option value="mine">Мои звонки</option>}</select></label>
+        <label>ID кампании<input value={draft.campaign_id} onChange={event=>setDraft(current=>({...current,campaign_id:event.target.value}))}/></label>
+        <label><input type="checkbox" checked={draft.only_campaigns} onChange={event=>setDraft(current=>({...current,only_campaigns:event.target.checked}))}/>Только кампании</label>
+      </div></details></div>
     </form>
-    {error && <p role="alert" className="text-bad text-sm">{error}</p>}
-    <AdaptiveTable className="glass-panel p-3 md:p-5 rounded-2xl" headings={['ID','Время','Контакт','Направление','Оператор','Номер пула / DID','Кампания','Длительность','Результат','Запись','Хронология']} widths={[6,8,12,9,9,9,9,6,9,16,7]}>
-      {loading && !calls.length ? <tr><td colSpan={11} className="py-8 text-center text-muted">Загрузка журнала…</td></tr> : !calls.length ? <tr><td colSpan={11} className="py-8 text-center text-dim">Записи не найдены</td></tr> : calls.map((call) => <tr key={`${call.source}:${call.id}`} className="border-b border-line/40">
-        <td className="py-3 px-2 font-mono text-[11px] text-dim"><span className="call-id-short" title={call.id}>{String(call.id).slice(0,8)}</span><span className="call-id-full">{call.id}</span></td><td className="px-2 text-muted">{timestamp(call.started_at)}</td>
-        <td className="px-2"><span className="block text-white">{call.contact_name || 'Клиент'}</span><span className="font-mono text-muted">{call.contact_phone}</span></td>
-        <td className="px-2 text-muted">{directions[call.direction] || call.direction}</td><td className="px-2 text-muted">{call.operator_name || '—'}</td><td className="px-2 text-muted font-mono">{call.caller_id || '—'}</td>
-        <td className="px-2 text-muted">{call.camp_name || '—'}</td><td className="px-2 text-muted">{call.duration_sec || 0} с</td>
-        <td className="px-2"><span className={`block ${call.outcome === 'reached' ? 'text-ok' : call.outcome === 'not_reached' ? 'text-bad' : 'text-muted'}`}>{outcomes[call.outcome] || 'Не определён'}</span>{call.direction === 'out' && <AnswerBadge call={call} />}</td>
-        <td className="px-2"><RecordingPlayer source={call.recording} /></td>
-        <td className="px-2"><button onClick={() => setTimelineCallId(call.id)} className="rounded-lg bg-line px-2 py-1 text-white">ВАТС Логи</button></td>
+    {error&&<p role="alert" className="bad">{error}</p>}
+    {pagination(true)}
+    <article className="card"><div className="scroll"><table className="journal-table"><thead><tr>{['Время','Контакт','Направление','Оператор','Номер пула / DID','Длительность','Результат','Запись','Хронология'].map(label=><th key={label}>{label}</th>)}</tr></thead><tbody>
+      {calls.map(call=><tr key={`${call.source}:${call.id}`}>
+        <td title={`ID: ${call.id} · ${call.camp_name||''}`}>{call.started_at?new Date(call.started_at).toLocaleTimeString('ru-RU',{timeZone:timezone}):'—'}<small>{call.started_at?new Date(call.started_at).toLocaleDateString('ru-RU',{timeZone:timezone}):'—'}</small></td>
+        <td>{call.contact_name||'Клиент'}<small>{call.contact_phone}</small></td><td>{directions[call.direction]||call.direction} <span className={call.direction==='in'?'good':'out'}>{call.direction==='in'?'↓':'↑'}</span></td><td>{call.operator_name||'—'}</td><td>{call.caller_id||'—'}</td><td>{Math.floor((call.duration_sec||0)/60).toString().padStart(2,'0')}:{Math.floor((call.duration_sec||0)%60).toString().padStart(2,'0')}</td>
+        <td><span className={call.outcome==='reached'?'good':call.outcome==='not_reached'?'bad':'muted'}>{outcomes[call.outcome]||'Не определён'}</span>{call.direction==='out'&&<AnswerBadge call={call}/>}</td>
+        <td><RecordingPlayer source={call.recording} durationHint={call.duration_sec}/></td><td><button type="button" className="link" title={`ВАТС Логи: ${call.id}`} onClick={()=>setTimelineCallId(call.id)}>Посмотреть</button></td>
       </tr>)}
-    </AdaptiveTable>
-    <div className="flex flex-wrap gap-3 justify-between items-center text-xs text-muted"><span>Найдено: {total}. Показано: {calls.length ? `${offset + 1}–${offset + calls.length}` : '0'}</span><div className="flex gap-2"><button disabled={loading || pending || offset === 0} onClick={() => setPage({ query, offset: Math.max(0,offset-limit) })} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Назад</button><button disabled={loading || pending || offset + limit >= total} onClick={() => setPage({ query, offset: offset + limit })} className="px-3 py-2 bg-line rounded-lg disabled:opacity-40">Далее</button></div></div>
-    {timelineCallId && <TimelineModal callId={timelineCallId} onClose={() => setTimelineCallId(null)} />}
+      {!calls.length&&<tr><td colSpan="9" className="empty-state">{loading?'Загрузка журнала…':'Записи не найдены'}</td></tr>}
+    </tbody></table></div></article>
+    {pagination()}
+    {timelineCallId&&<TimelineModal callId={timelineCallId} onClose={()=>setTimelineCallId(null)}/>}
   </div>;
 }

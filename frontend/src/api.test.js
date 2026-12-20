@@ -10,6 +10,20 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('legacy API contract with core sessions', () => {
+  it('discards cached and pending reads when another operator signs in', async () => {
+    let finishAlice;
+    const fetcher=vi.fn().mockImplementationOnce(()=>new Promise(resolve=>{finishAlice=resolve;}))
+      .mockResolvedValue(json({ok:true,calls:[{id:'bob-private-call'}]}));
+    vi.stubGlobal('fetch',fetcher);
+    setSession(true,{id:'alice',tenant_id:'same-tenant'});
+    const previous=api('/calls');
+    setSession(true,{id:'bob',tenant_id:'same-tenant'});
+    expect((await api('/calls')).calls).toEqual([{id:'bob-private-call'}]);
+    finishAlice(json({ok:true,calls:[{id:'alice-private-call'}]}));
+    await previous;
+    expect((await api('/calls')).calls).toEqual([{id:'bob-private-call'}]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
   it('sends cookie credentials and CSRF without bearer tokens or browser persistence', async () => {
     localStorage.setItem('ats_token', 'obsolete-secret');
     setSession('cookie', { id: 'user-id', login: 'admin' });

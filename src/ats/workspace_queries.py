@@ -42,6 +42,8 @@ def dated(query, column, since, until):
 
 
 def calls_query(p, q="", status="", campaign_id=None, since=None, until=None):
+    from ats.call_visibility import attempt_visible
+
     query = (
         select(Attempt, Contact, Campaign)
         .join(
@@ -56,7 +58,7 @@ def calls_query(p, q="", status="", campaign_id=None, since=None, until=None):
             Campaign,
             (Campaign.id == CampaignItem.campaign_id) & (Campaign.tenant_id == Attempt.tenant_id),
         )
-        .where(Attempt.tenant_id == p.tenant_id, ~Attempt.hidden_from_journal)
+        .where(Attempt.tenant_id == p.tenant_id, ~Attempt.hidden_from_journal, attempt_visible(p))
     )
     if q:
         query = query.where(

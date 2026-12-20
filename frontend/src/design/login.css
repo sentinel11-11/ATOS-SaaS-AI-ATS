@@ -1,0 +1,48 @@
+
+.rats-login{--accent:#19e3d4;--dim:#a1b6c8;position:relative;isolation:isolate;display:grid;grid-template-rows:auto 1fr auto;min-height:100vh;min-height:100dvh;color:#f5fbff;background:radial-gradient(ellipse at 50% 30%,#103650 0%,#061d31 47%,#031121 91%);font:400 15px/1.5 Onest,Arial,sans-serif;color-scheme:dark;overflow:hidden}
+.rats-login *{box-sizing:border-box}
+.rats-login :is(button,input){font:inherit;color:inherit;background:transparent;border:0;margin:0;padding:0}
+.rats-login button{display:inline-flex;align-items:center;justify-content:center;gap:9px;cursor:pointer;transition:background .18s,color .18s,transform .18s}
+.rats-login button:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.rats-login button:active{transform:translateY(1px)}
+.rats-login :is(header,footer){display:flex;align-items:center;justify-content:space-between;padding:0 clamp(20px,4vw,85px);background:#031321d9;border-bottom:1px solid #ffffff10;min-height:76px}
+.rats-login footer{min-height:58px;font-size:13px;color:var(--dim);border:0;border-top:1px solid #ffffff10}
+.rats-login .brand{display:flex;align-items:center;font-size:23px;font-weight:800;letter-spacing:-1px;gap:6px}
+.rats-login .brand img{width:43px;margin-right:5px}
+.rats-login .brand span{color:var(--accent);font-weight:550}
+.rats-login .help{background:var(--accent);padding:10px 18px;font-size:14px;color:#00242b;border-radius:12px;font-weight:650}
+.rats-login main{display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:36px 16px}
+.rats-login .panel{width:min(100%,438px);padding:34px 36px 28px;border:1px solid #254358;background:linear-gradient(165deg,#0d293e,#081b2c 80%);border-radius:16px;box-shadow:0 24px 70px #0003;text-align:center}
+.rats-login .seal{width:52px;height:52px;display:grid;place-items:center;color:var(--accent);background:#0b3944;border:1px solid #14515c;border-radius:15px;margin:auto}
+.rats-login h1{font-size:29px;letter-spacing:-1.1px;font-weight:700;line-height:1.2;margin:17px 0 8px}
+.rats-login p{margin:0;color:var(--dim);font-size:14px}
+.rats-login form{text-align:left;margin-top:26px}
+.rats-login label{display:block;font-weight:550;font-size:14px;margin:17px 0 7px}
+.rats-login .field{display:flex;align-items:center;padding:0 14px;gap:12px;border:1px solid #345066;border-radius:12px;background:#061929;color:#90aabc;transition:border-color .2s,box-shadow .2s}
+.rats-login .field:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px #19e3d419;color:var(--accent)}
+.rats-login input{width:100%;min-width:0;height:50px;color:#fff;outline:0;font-size:16px}
+.rats-login input::placeholder{color:#7791a7;font-size:15px}
+.rats-login .field button{min-height:44px;min-width:36px;margin-right:-7px}
+.rats-login svg{flex-shrink:0}
+.rats-login .submit{width:100%;min-height:51px;border-radius:12px;font-weight:700;background:var(--accent);color:#03242b;margin-top:24px}
+.rats-login :is(.submit,.help):hover{background:#51f3e5}
+.rats-login .submit:disabled{opacity:.68;cursor:wait}
+.rats-login [role=alert]{color:#ffb6ab;margin-top:13px}
+.rats-login .hint{border-top:1px solid #ffffff17;padding-top:21px;margin-top:24px;font-size:14px;color:var(--dim)}
+.rats-login .hint button{color:var(--accent);font-weight:550}
+.rats-login .hint button:hover{text-decoration:underline}
+.rats-login dialog{background:#0b2235;border:1px solid #315368;border-radius:16px;padding:26px;color:white;width:min(390px,90vw);margin:auto;text-align:left}
+.rats-login dialog::backdrop{background:#000a}
+.rats-login dialog p{margin:14px 0 22px;line-height:1.65}
+.rats-login .sea{position:absolute;inset:0;overflow:hidden;z-index:-1;pointer-events:none}
+.rats-login .sea>svg{position:absolute;width:116%;left:-8%;height:62%;top:20%;animation:rats-swell 16s ease-in-out infinite alternate}
+.rats-login .sea>svg+svg{animation-duration:22s;animation-direction:alternate-reverse;opacity:.63;top:24%}
+.rats-login .sea i{position:absolute;color:#56dfe3;opacity:.20;animation:rats-drift 9s ease-in-out infinite alternate}
+.rats-login .sea i:nth-child(3n){color:#71a9ef;opacity:.26}
+.rats-login .sea i:nth-child(4n){opacity:.12}
+@keyframes rats-swell{from{transform:translate(-5%,3%) scaleY(.88)}to{transform:translate(5%,-3%) scaleY(1.13)}}
+@keyframes rats-drift{from{transform:translate(-7px,15px) rotate(-17deg)}to{transform:translate(7px,-15px) rotate(15deg)}}
+.rats-login .still *{animation-play-state:paused!important}
+.rats-login footer button:hover{color:white}
+@media(max-width:600px){.rats-login .panel{padding:26px 21px}.rats-login h1{font-size:26px}.rats-login .brand{font-size:19px}.rats-login .brand img{width:35px}.rats-login .help{padding:8px 12px}.rats-login header{min-height:64px}.rats-login main{padding:24px 15px}.rats-login footer{font-size:12px}.rats-login .sea>svg{width:190%;left:-44%}}
+@media(prefers-reduced-motion:reduce){.rats-login *{animation:none!important;transition:none!important}.rats-login footer button{display:none}}

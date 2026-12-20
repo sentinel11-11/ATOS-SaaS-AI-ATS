@@ -33,6 +33,7 @@ export function getUser() {
 }
 
 export function setSession(authenticated, user) {
+  if (currentUser?.id !== user?.id || currentUser?.tenant_id !== user?.tenant_id) invalidateApiCache();
   currentUser = authenticated && user ? user : null;
   // Remove credentials left behind by an older frontend on the same origin.
   try {

@@ -47,14 +47,14 @@ export default function Operators({ addToast, refreshKey, isAdmin }) {
   };
 
   return (
-    <div className="flex flex-col gap-6 animate-in fade-in duration-200">
-      <h1 className="text-xl font-bold text-white">Операторы и ACD Очередь</h1>
+    <div className="rats-acd">
+      <div className="row"><h1>Операторы и очередь ACD</h1></div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="acd6">
         {/* Operators */}
-        <div className="glass-panel p-6 rounded-2xl flex flex-col gap-4">
+        <div className="card flex flex-col gap-4">
           <h2 className="text-base font-bold text-white flex items-center gap-2">
-            <Users className="w-5 h-5 text-acc2" /> Операторы ({operatorsList.length})
+            Операторы · {operatorsList.length}
           </h2>
 
           <div className="overflow-x-auto">
@@ -79,8 +79,8 @@ export default function Operators({ addToast, refreshKey, isAdmin }) {
                 ) : (
                   operatorsList.map((op) => (
                     <tr key={op.id || op.login} className="border-b border-line/40">
-                      <td className="py-2.5 px-3 font-semibold text-white">@{op.login} ({op.name || 'Оператор'})</td>
-                      <td className="py-2.5 px-3 font-mono text-muted">{op.ext || '—'}</td>
+                      <td className="py-2.5 px-3 font-semibold text-white">{op.name || op.login || 'Оператор'}</td>
+                      <td className="py-2.5 px-3 font-mono text-muted">{op.ext || op.extension || '—'}</td>
                       <td className="py-2.5 px-3">
                         {isAdmin ? <select value={op.status} onChange={(e) => setOperatorStatus(op.id, e.target.value)} className="bg-[#0a1628] border border-line2 rounded-lg px-2 py-1 text-xs text-white">
                           <option value="free">Свободен</option><option value="break">Перерыв</option><option value="offline">Оффлайн</option><option value="busy">В разговоре</option>
@@ -88,15 +88,12 @@ export default function Operators({ addToast, refreshKey, isAdmin }) {
                         <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                           op.status === 'free' ? 'bg-ok/20 text-ok' : op.status === 'busy' ? 'bg-acc/20 text-acc2' : 'bg-warn/20 text-warn'
                         }`}>
-                          {op.status === 'free' ? 'Свободен' : op.status === 'busy' ? 'В разговоре' : 'Перерыв'}
+                          {op.status === 'free' ? 'Свободен' : op.status === 'busy' ? 'В разговоре' : op.status === 'offline' ? 'Офлайн' : 'Перерыв'}
                         </span>}
                       </td>
                       <td className="py-2.5 px-3">
-                        <span>{op.connection_method === 'mobile' ? 'Личный телефон' : 'SIP-устройство'}</span>
-                        {op.mobile_phone && <span className="block font-mono text-muted">Переадресация: {op.mobile_phone}</span>}
-                        {isAdmin && <button className="text-acc2 block mt-1" onClick={() => setEditingConnection({ ...op })}>
-                          Настроить подключение
-                        </button>}
+                        {isAdmin ? <button className="link" aria-label="Настроить подключение" onClick={()=>setEditingConnection({...op})}>{op.connection_method==='mobile'?'Личный телефон':'SIP-устройство'}</button> : <span>{op.connection_method==='mobile'?'Личный телефон':'SIP-устройство'}</span>}
+                        {op.mobile_phone&&<small>Переадресация: {op.mobile_phone}</small>}
                       </td>
                     </tr>
                   ))
@@ -107,9 +104,9 @@ export default function Operators({ addToast, refreshKey, isAdmin }) {
         </div>
 
         {/* ACD Queue */}
-        <div className="glass-panel p-6 rounded-2xl flex flex-col gap-4">
+        <div className="card flex flex-col gap-4">
           <h2 className="text-base font-bold text-white flex items-center gap-2">
-            <PhoneIncoming className="w-5 h-5 text-cy" /> Очередь ожидающих звонков ({queueList.length})
+            Очередь ожидания · {queueList.length}
           </h2>
 
           <div className="overflow-x-auto">

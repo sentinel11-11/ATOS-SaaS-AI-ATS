@@ -141,6 +141,8 @@ def password_change(data: commands.PasswordChange, p=Depends(principal), db=Depe
 
 @router.get("/operators")
 def operators(p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import operator_ids
+
     return {
         "operators": [
             {**jsonable_encoder(op), "login": u.login,
@@ -148,7 +150,8 @@ def operators(p=Depends(principal), db=Depends(session)):
             for op, u in db.execute(
                 select(Operator, User)
                 .join(User, (User.id == Operator.user_id) & (User.tenant_id == Operator.tenant_id))
-                .where(Operator.tenant_id == p.tenant_id, User.active, User.role == "operator")
+                .where(Operator.tenant_id == p.tenant_id, User.active, User.role == "operator",
+                       True if p.role == "admin" else User.id == p.user_id)
             )
         ],
         "queue": [
@@ -174,6 +177,7 @@ def operators(p=Depends(principal), db=Depends(session)):
                 .where(
                     QueueEntry.tenant_id == p.tenant_id,
                     QueueEntry.status.in_(["waiting", "accepted"]),
+                    True if p.role == "admin" else QueueEntry.operator_id.in_(operator_ids(p)),
                 )
                 .order_by(QueueEntry.created_at)
                 .limit(100)

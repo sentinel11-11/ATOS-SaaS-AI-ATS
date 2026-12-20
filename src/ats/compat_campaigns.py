@@ -114,15 +114,17 @@ def campaign_dict(row, template_name="", counts=None, call_count=0, call_ok=0):
 
 
 def _counts(db, p, ids):
+    from ats.call_visibility import attempt_visible, item_visible
+
     grouped = db.execute(select(CampaignItem.campaign_id, CampaignItem.status, func.count()).where(
-        CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id.in_(ids), CampaignItem.status != "cancelled"
+        CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id.in_(ids), CampaignItem.status != "cancelled", item_visible(p)
     ).group_by(CampaignItem.campaign_id, CampaignItem.status)).all()
     result = {}
     for campaign_id, status, count in grouped:
         result.setdefault(campaign_id, {})[status] = count
     calls = db.execute(select(CampaignItem.campaign_id, Attempt.status, func.count()).join(
         Attempt, (Attempt.item_id == CampaignItem.id) & (Attempt.tenant_id == CampaignItem.tenant_id)
-    ).where(CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id.in_(ids)).group_by(CampaignItem.campaign_id, Attempt.status)).all()
+    ).where(CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id.in_(ids), attempt_visible(p)).group_by(CampaignItem.campaign_id, Attempt.status)).all()
     totals, successes = {}, {}
     for campaign_id, status, count in calls:
         totals[campaign_id] = totals.get(campaign_id, 0) + count
@@ -133,14 +135,17 @@ def _counts(db, p, ids):
 
 @router.get("/campaigns")
 def campaigns(offset: int = Query(0, ge=0), limit: int = Query(1000, ge=1, le=5000), p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import visible_campaign_ids
+
     repo = TenantRepository(db, p.tenant_id)
-    query = repo.query(Campaign).where(~Campaign.archived, Campaign.status != "completed")
+    query = repo.query(Campaign).where(~Campaign.archived, Campaign.status != "completed", Campaign.id.in_(visible_campaign_ids(p)))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.execute(select(Campaign, Template.name).outerjoin(Template, (Template.id == Campaign.template_id) & (Template.tenant_id == Campaign.tenant_id))
         .where(
             Campaign.tenant_id == p.tenant_id,
             ~Campaign.archived,
             Campaign.status != "completed",
+            Campaign.id.in_(visible_campaign_ids(p)),
         )
         .order_by(Campaign.created_at.desc(), Campaign.id).offset(offset).limit(limit)).all()
     counts, calls, ok = _counts(db, p, [c.id for c, _ in rows])
@@ -148,11 +153,13 @@ def campaigns(offset: int = Query(0, ge=0), limit: int = Query(1000, ge=1, le=50
 
 
 def _items(db, p, campaign_id, limit=2000):
-    attempts = select(Attempt.item_id, func.count().label("count"), func.max(Attempt.created_at).label("last")).where(Attempt.tenant_id == p.tenant_id).group_by(Attempt.item_id).subquery()
+    from ats.call_visibility import attempt_visible, item_visible
+
+    attempts = select(Attempt.item_id, func.count().label("count"), func.max(Attempt.created_at).label("last")).where(Attempt.tenant_id == p.tenant_id, attempt_visible(p)).group_by(Attempt.item_id).subquery()
     rows = db.execute(select(CampaignItem, Contact, attempts.c.count).join(
         Contact, (Contact.id == CampaignItem.contact_id) & (Contact.tenant_id == CampaignItem.tenant_id)
     ).outerjoin(attempts, attempts.c.item_id == CampaignItem.id).where(
-        CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id == campaign_id, CampaignItem.status != "cancelled"
+        CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id == campaign_id, CampaignItem.status != "cancelled", item_visible(p)
     ).order_by(CampaignItem.id).limit(limit)).all()
     mapping = {"completed": "done_ok", "failed": "exhausted", "blocked": "blocked_no_consent", "active": "dialing"}
     return [{"id": str(i.id), "contact_id": str(c.id), "contact_name": c.name, "contact_phone": c.phone,
@@ -162,8 +169,12 @@ def _items(db, p, campaign_id, limit=2000):
 
 @router.get("/campaigns/{campaign_id}")
 def campaign_detail(campaign_id: UUID, p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import visible_campaign_ids
+
     repo = TenantRepository(db, p.tenant_id)
     row = repo.get(Campaign, campaign_id)
+    if not db.scalar(select(Campaign.id).where(Campaign.id == row.id, Campaign.id.in_(visible_campaign_ids(p)))):
+        raise Problem(404, "not_found")
     template = repo.get(Template, row.template_id) if row.template_id else None
     counts, totals, ok = _counts(db, p, [row.id])
     calls = [legacy_call(*r) for r in db.execute(calls_query(p).where(Campaign.id == row.id).order_by(Attempt.created_at.desc()).limit(1000))]
@@ -172,7 +183,11 @@ def campaign_detail(campaign_id: UUID, p=Depends(principal), db=Depends(session)
 
 @router.get("/campaigns/{campaign_id}/items")
 def campaign_items(campaign_id: UUID, p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import visible_campaign_ids
+
     row = TenantRepository(db, p.tenant_id).get(Campaign, campaign_id)
+    if not db.scalar(select(Campaign.id).where(Campaign.id == row.id, Campaign.id.in_(visible_campaign_ids(p)))):
+        raise Problem(404, "not_found")
     return {"ok": True, "items": _items(db, p, row.id)}
 
 

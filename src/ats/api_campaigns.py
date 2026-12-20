@@ -38,6 +38,8 @@ def campaigns(
     p=Depends(principal),
     db=Depends(session),
 ):
+    from ats.call_visibility import visible_campaign_ids
+
     return page(
         db,
         TenantRepository(db, p.tenant_id)
@@ -46,6 +48,7 @@ def campaigns(
             ~Campaign.archived,
             Campaign.status != "completed",
             Campaign.name.ilike(f"%{q}%"),
+            Campaign.id.in_(visible_campaign_ids(p)),
         )
         .order_by(Campaign.created_at.desc(), Campaign.id),
         *pg,
@@ -54,14 +57,18 @@ def campaigns(
 
 @router.get("/campaigns/{campaign_id}")
 def campaign_details(campaign_id: UUID, p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import item_visible, visible_campaign_ids
+
     campaign = TenantRepository(db, p.tenant_id).get(Campaign, campaign_id)
+    if not db.scalar(select(Campaign.id).where(Campaign.id == campaign.id, Campaign.id.in_(visible_campaign_ids(p)))):
+        raise Problem(404, "not_found")
     rows = db.execute(
         select(CampaignItem, Contact)
         .join(
             Contact,
             (Contact.id == CampaignItem.contact_id) & (Contact.tenant_id == CampaignItem.tenant_id),
         )
-        .where(CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id == campaign.id)
+        .where(CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id == campaign.id, item_visible(p))
         .order_by(CampaignItem.id)
         .limit(1000)
     )
@@ -72,7 +79,7 @@ def campaign_details(campaign_id: UUID, p=Depends(principal), db=Depends(session
             db.execute(
                 select(CampaignItem.status, func.count())
                 .where(
-                    CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id == campaign.id
+                    CampaignItem.tenant_id == p.tenant_id, CampaignItem.campaign_id == campaign.id, item_visible(p)
                 )
                 .group_by(CampaignItem.status)
             ).all()

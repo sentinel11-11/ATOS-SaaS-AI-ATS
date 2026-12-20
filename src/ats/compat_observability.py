@@ -239,7 +239,12 @@ def legacy_calls_query(p):
         literal(""),
         literal(""), literal(""), literal(None), literal(None),
     ).where(HistoricalCall.tenant_id == p.tenant_id, ~HistoricalCall.hidden_from_journal)
-    return union_all(current, incoming, historical).subquery("legacy_calls")
+    rows = union_all(current, incoming, historical).subquery("legacy_calls")
+    if p.role != "admin":
+        from ats.call_visibility import operator_ids
+
+        rows = select(rows).where(rows.c.operator_id.in_(operator_ids(p, text=True))).subquery("personal_calls")
+    return rows
 
 
 def call_row(row):
@@ -387,7 +392,8 @@ def call_filter_options(p=Depends(principal), db=Depends(session)):
     return jsonable_encoder({
         "ok": True,
         "operators": [dict(row._mapping) for row in db.execute(select(Operator.id, Operator.name)
-                      .where(Operator.tenant_id == p.tenant_id).order_by(Operator.name))],
+                      .where(Operator.tenant_id == p.tenant_id,
+                             True if p.role == "admin" else Operator.user_id == p.user_id).order_by(Operator.name))],
         "numbers": [dict(row._mapping) for row in db.execute(select(CallerNumber.id, CallerNumber.phone, CallerNumber.label)
                     .where(CallerNumber.tenant_id == p.tenant_id).order_by(CallerNumber.phone))],
     })
@@ -598,6 +604,7 @@ def _period(db, p, from_date=None, to_date=None):
 
 @router.get("/dashboard")
 def dashboard(p=Depends(principal), db=Depends(session)):
+    from ats.call_visibility import operator_ids, visible_attempt_ids, visible_campaign_ids
     from ats.connections import settings_for_tenant
 
     config = settings_for_tenant(db, p.tenant_id)
@@ -623,15 +630,20 @@ def dashboard(p=Depends(principal), db=Depends(session)):
     ).one()
     operators = db.scalars(repo.query(Operator).join(
         User, (User.id == Operator.user_id) & (User.tenant_id == Operator.tenant_id)
-    ).where(User.active, ~User.archived, User.role == "operator").order_by(Operator.name).limit(1000)).all()
+    ).where(User.active, ~User.archived, User.role == "operator",
+            True if p.role == "admin" else User.id == p.user_id).order_by(Operator.name).limit(1000)).all()
     items = dict(db.execute(
-        select(CampaignItem.status, func.count()).where(CampaignItem.tenant_id == p.tenant_id)
+        select(CampaignItem.status, func.count()).where(CampaignItem.tenant_id == p.tenant_id,
+            True if p.role == "admin" else CampaignItem.id.in_(select(Attempt.item_id).where(
+                Attempt.tenant_id == p.tenant_id, Attempt.id.in_(visible_attempt_ids(p)),
+            )))
         .group_by(CampaignItem.status)
     ).all())
     return {
         "ok": True,
         "campaigns_running": db.scalar(select(func.count()).select_from(Campaign).where(
             Campaign.tenant_id == p.tenant_id, Campaign.status == "running", ~Campaign.archived,
+            Campaign.id.in_(visible_campaign_ids(p)),
         )),
         "calls_today": today[0], "ok_today": today[1], "items": items,
         "active_channels": len(active), "active_channels_count": len(active),
@@ -640,8 +652,11 @@ def dashboard(p=Depends(principal), db=Depends(session)):
         "operators": jsonable_encoder(operators),
         "acd_queued": db.scalar(select(func.count()).select_from(QueueEntry).where(
             QueueEntry.tenant_id == p.tenant_id, QueueEntry.status == "waiting",
+            True if p.role == "admin" else QueueEntry.operator_id.in_(operator_ids(p)),
         )),
         "live_calls": config.live_calls_enabled and config.telephony_tenant_id == p.tenant_id,
+        "timezone": db.get(Tenant, p.tenant_id).timezone,
+        "scope": "organization" if p.role == "admin" else "personal",
     }
 
 
@@ -1076,7 +1091,7 @@ def export_analytics(
     operator_id: UUID | None = Query(None), campaign_id: UUID | None = Query(None),
     pool_number: str = Query("", max_length=32), min_attempts: int = Query(10, ge=1, le=100000),
     answer_type: str = Query("", pattern=r"^(|human|robot|unknown|not_checked|checking)$"),
-    p=Depends(admin), db=Depends(session),
+    p=Depends(principal), db=Depends(session),
 ):
     report = analytics(
         from_date=from_date, to_date=to_date, direction=direction, route=route, result_filter=result_filter,
@@ -1114,7 +1129,7 @@ def export_analytics(
 
 @router.get("/export/calls.csv")
 @router.get("/export/calls.xlsx")
-def export_calls(request: Request, data: Annotated[CallsFilter, Query()], p=Depends(admin), db=Depends(session)):
+def export_calls(request: Request, data: Annotated[CallsFilter, Query()], p=Depends(principal), db=Depends(session)):
     rows = legacy_calls_query(p)
     filters = data.model_dump(exclude={"limit", "offset"})
     query = filtered_calls(rows, p, db=db, **filters)
