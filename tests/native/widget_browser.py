@@ -88,15 +88,21 @@ def widget(widget_base, factory, request, monkeypatch):
         base_crm = api_widget.AmoCRM
         contacts = {123: {**widget["raw_contact"], "name": "Native customer"},
                     124: {**widget["raw_contact"], "id": 124, "name": "Second customer",
-                          "custom_fields_values": [{"field_code": "PHONE", "values": [{"value": "+79990001001"}]}]}}
+                          "custom_fields_values": [{"field_code": "PHONE", "values": [{"value": "+79990001001"}]}]},
+                    125: {**widget["raw_contact"], "id": 125, "name": "Different tag customer",
+                          "custom_fields_values": [{"field_code": "PHONE", "values": [{"value": "+79990001002"}]}]}}
         leads = {101+i: {"id": 101+i, "name": f"Native deal {i+1}", "responsible_user_id": 7654321,
                         "custom_fields_values": [{"field_id": 501, "values": [{"enum_id": 51, "value": "ндз1"}]}],
-                        "pipeline_id": 10, "status_id": 11, "_embedded": {"contacts": [{"id": 123+i, "is_main": True}]}}
-                 for i in range(2)}
+                        "pipeline_id": 10, "status_id": 11, "_embedded": {"contacts": [{"id": 123+i, "is_main": True}],
+                            "tags": [{"id": 701 if i < 2 else 702}]}}
+                 for i in range(3)}
         status_field = {"id": 501, "name": "СТАТУС", "type": "select", "enums": [{"id": 51, "value": "ндз1"}]}
 
         class CRM(base_crm):
             def read(self, path, params=None):
+                if path == "/api/v4/leads/tags":
+                    tags = [{"id": 701, "name": "VICTORY NEW"}, {"id": 702, "name": "Other tag"}]
+                    return {"_embedded": {"tags": [row for row in tags if not params.get("filter[id][0]") or row["id"] == params["filter[id][0]"]]}}
                 if path == "/api/v4/leads/custom_fields":
                     return {"_embedded": {"custom_fields": [status_field]}}
                 if path == "/api/v4/leads/custom_fields/501":

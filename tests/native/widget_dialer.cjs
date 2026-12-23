@@ -9,7 +9,9 @@ const root=path.resolve(__dirname,'../..');
  try{
   const context=await browser.newContext({viewport:{width:1064,height:984}});
   const page=await context.newPage();
-  await page.route('https://omkr.amocrm.ru/**',route=>route.fulfill({contentType:'text/html',body:'<html><body style="background:#122936;color:#eee;font:16px Arial"><main><h1>Сделки amoCRM</h1><p>Проверка последовательного обзвона</p></main></body></html>'}));
+  await page.route('https://omkr.amocrm.ru/**',route=>route.request().url().endsWith('/fonts/onest.ttf')?
+   route.fulfill({contentType:'font/ttf',path:path.join(root,'amo-widget/fonts/onest.ttf')}):
+   route.fulfill({contentType:'text/html',body:'<html><body style="background:#122936;color:#eee;font:16px Arial"><main><h1>Сделки amoCRM</h1><p>Проверка последовательного обзвона</p></main></body></html>'}));
   await page.goto('https://omkr.amocrm.ru/leads/list/');
   await page.evaluate(()=>{
    const f=window.fixture={batch:null,started:[],concurrent:0,maxConcurrent:0,agent:null,active:null,mic:0,callOrdinal:0,nextRequests:0,selectedRows:[],uaCount:0,requests:[],metaReads:0,pageHides:0};
@@ -52,13 +54,16 @@ const root=path.resolve(__dirname,'../..');
      if(p==='/dialer/card-statuses')return {ok:true,fields:[
       {id:501,name:'СТАТУС',values:[{id:51,name:'ндз1'},{id:52,name:'ндз2'},{id:53,name:'отказ'},{id:54,name:'лид'}]},
       {id:502,name:'Статус КЦ',values:[{id:61,name:'ндз1'}]}]};
+     if(p==='/dialer/tags')return {ok:true,tags:[{id:701,name:'VICTORY NEW'},{id:702,name:'но'},{id:703,name:'КНАМ-ЗВОНКИ'}]};
      if(p==='/dialer/deals'){
       const first=url.searchParams.get('pipeline_id')==='10'?1:6;
       let items=[...(f.extraLead&&first===1?[{...candidate(99),pipeline_id:10,status_id:11,lead_name:'Новая сделка'}]:[]),...Array.from({length:5},(_,i)=>candidate(first+i))];
       const field=url.searchParams.get('card_status_field_id'),value=url.searchParams.get('card_status_value_id');
       if(field==='501'&&value)items=items.filter(row=>(row.lead_id%2?51:52)===Number(value));
       if(field==='502'&&value)items=items.filter(row=>row.lead_id%5===1);
-      const result={ok:true,items,has_more:false};return f.holdDeals?new Promise(resolve=>{f.resolveDeals=()=>resolve(result);}):result;
+      const tag=url.searchParams.get('tag_id');
+      if(tag)items=items.filter(row=>(row.lead_id%2?701:702)===Number(tag));
+      const result={ok:true,items,has_more:false,tag_id:tag?Number(tag):null};return f.holdDeals?new Promise(resolve=>{f.resolveDeals=()=>resolve(result);}):result;
      }
      if(p==='/dialer'&&method==='POST'){
       if(!f.batch||['completed','stopped'].includes(f.batch.state))f.batch={id:'batch',operator_id:'operator',amo_user_id:7654321,state:'draft',session_id:null,items:[],reason:'',delay_seconds:body.delay_seconds||0,lastEndedAt:0};
@@ -117,15 +122,49 @@ const root=path.resolve(__dirname,'../..');
   await page.addScriptTag({content:fs.readFileSync(path.join(root,'amo-widget/script.js'),'utf8')});
   await page.addStyleTag({content:fs.readFileSync(path.join(root,'amo-widget/style.css'),'utf8')});
   await page.evaluate(()=>fixture.install());
+  assert.equal(await page.evaluate(async()=>{
+   const faces=await document.fonts.load('12px "RATS Onest"');return faces.length;
+  }),1,'The packaged Onest font must load, without a CDN');
+  const theme=await page.evaluate(()=>({font:getComputedStyle(document.querySelector('#rats-browser-agent')).fontFamily,
+   panel:getComputedStyle(document.querySelector('#rats-browser-agent')).backgroundColor,
+   hostFont:getComputedStyle(document.body).fontFamily,hostColor:getComputedStyle(document.body).color}));
+  assert.ok(theme.font.includes('RATS Onest'));
+  assert.equal(theme.panel,'rgb(10, 33, 51)');
+  assert.equal(theme.hostFont,'Arial','The widget must not restyle amoCRM');
+  assert.equal(theme.hostColor,'rgb(238, 238, 238)');
+  fs.mkdirSync(path.join(root,'.runtime'),{recursive:true});
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5100-collapsed.png')});
   await page.locator('.rats-agent-toggle').click();
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5100-phone.png')});
   await page.locator('.rats-agent-dialer').click();
   await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===3);
   const emptyBounds=await page.locator('#rats-browser-agent').boundingBox();
   assert.equal(emptyBounds.width,440);
   assert.ok(emptyBounds.height<=600,'Empty queue should fit its content instead of filling the CRM height');
+  await page.mouse.move(0,0);
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('.rats-dialer-load').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(25, 227, 212)');
+  assert.equal(await page.locator('.rats-agent-dialer').evaluate(el=>getComputedStyle(el).color),'rgb(25, 227, 212)');
   fs.mkdirSync(path.join(root,'artifacts'),{recursive:true});
   await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'artifacts/widget-561-compact-empty.png')});
   assert.equal(await page.locator('.rats-dialer-status-field').inputValue(),'501');
+  assert.equal(await page.locator('.rats-dialer-tag').inputValue(),'');
+  await page.locator('.rats-dialer-tag').selectOption('701');
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===3);
+  assert.equal(await page.evaluate(()=>fixture.requests.filter(row=>row.path==='/dialer/deals').at(-1).query.tag_id),'701');
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5100-tags.png')});
+  await page.evaluate(()=>{fixture.holdDeals=true;fixture.resolveDeals=null;});
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>typeof fixture.resolveDeals==='function');
+  await page.locator('.rats-dialer-tag').selectOption('702');
+  await page.evaluate(()=>fixture.holdDeals=false);
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===2);
+  await page.evaluate(()=>fixture.resolveDeals());await page.waitForTimeout(100);
+  assert.equal(await page.locator('.rats-dialer-candidate').count(),2,'Late results for a previous tag must not replace the current selection');
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5100-tags.png')});
+  await page.locator('.rats-dialer-tag').selectOption('');
   await page.locator('.rats-dialer-card-status').selectOption('51');
   await page.locator('.rats-dialer-load').click();
   await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===3);
@@ -328,10 +367,12 @@ const root=path.resolve(__dirname,'../..');
   await page.setViewportSize({width:390,height:700});
   const bounds=await page.locator('#rats-browser-agent').boundingBox();
   assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=390&&bounds.y+bounds.height<=700);
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5100-mobile.png')});
   assert.equal(await page.locator('.rats-dialer-new').isVisible(),true);
   await page.locator('.rats-dialer-delay').fill('3601');
   await page.locator('.rats-dialer-delay-apply').click();
   await page.waitForFunction(()=>document.querySelector('.rats-dialer-feedback').textContent.includes('от 0 до 3600'));
+  assert.equal(await page.locator('.rats-dialer-feedback').evaluate(el=>getComputedStyle(el).color),'rgb(255, 182, 192)');
   assert.equal(await page.evaluate(()=>fixture.batch.state),'completed');
   await page.locator('.rats-dialer-delay').fill('7');
   await page.locator('.rats-dialer-delay-apply').click();

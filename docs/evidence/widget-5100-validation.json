@@ -1,0 +1,26 @@
+{
+  "base_revision": "d657044",
+  "widget_version": "5.10.0",
+  "features": ["lead_tag_filter", "rats_v9_widget_theme"],
+  "backend_tests": 641,
+  "backend_duration_seconds": 297.43,
+  "frontend_tests": 122,
+  "frontend_duration_seconds": 19.78,
+  "frontend_test_files": 17,
+  "native_scenarios": {
+    "parallel-amd-bulk": {"result": "passed", "duration_seconds": 25.97}
+  },
+  "chromium_fixtures": {
+    "dialer_10_calls_tags_and_history": "passed",
+    "drag": "passed",
+    "notifications": "passed",
+    "local_font_theme_and_host_isolation": "passed",
+    "reduced_motion": "passed"
+  },
+  "production_build": "passed",
+  "archive_source_check": "passed",
+  "lint_and_syntax": "passed",
+  "schema_migration": false,
+  "dialplan_change": false,
+  "production_deployment": false
+}

@@ -40,6 +40,7 @@ server.on('upgrade',(req,socket,head)=>{
     page.on('response',r=>{if(r.url().includes('/widget/v2/'))console.log('api',r.status(),new URL(r.url()).pathname);});
     await page.route('https://omkr.amocrm.ru/**',route=>{
       const url=new URL(route.request().url());
+      if(url.pathname.endsWith('/fonts/onest.ttf'))return route.fulfill({contentType:'font/ttf',path:path.join(cfg.root,'amo-widget/fonts/onest.ttf')});
       if(url.pathname.startsWith('/api/v4/'))return route.fulfill({json:url.pathname.includes('/contacts/')?{id:123,name:'Native customer',custom_fields_values:[{field_code:'PHONE',values:[{value:'+79990000101'}]}]}:{id:101,_embedded:{contacts:[{id:123}]}}});
       return route.fulfill({contentType:'text/html',body:'<!doctype html><html><body><main></main></body></html>'});
     });
@@ -107,6 +108,7 @@ server.on('upgrade',(req,socket,head)=>{
       await page.locator('.rats-agent-dialer').click();
       await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===2);
       await page.locator('.rats-dialer-card-status').selectOption('51');
+      await page.locator('.rats-dialer-tag').selectOption('701');
       await page.locator('.rats-dialer-load').click();
       await page.locator('.rats-dialer-candidate').first().waitFor();
       await page.locator('.rats-dialer-all').click();

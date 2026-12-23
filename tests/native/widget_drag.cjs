@@ -52,7 +52,8 @@ async function samePosition(page,expected) {
   const errors=[];
   async function context(options) {
     const ctx=await browser.newContext(options);
-    await ctx.route('https://omkr.amocrm.ru/**',route=>route.fulfill({contentType:'text/html',body:
+    await ctx.route('https://omkr.amocrm.ru/**',route=>route.request().url().endsWith('/fonts/onest.ttf')?
+      route.fulfill({contentType:'font/ttf',path:path.join(root,'amo-widget/fonts/onest.ttf')}):route.fulfill({contentType:'text/html',body:
       '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Проверка перемещения RATS</title></head><body style="margin:0;min-height:1800px;background:#102635;color:#edf3fa;font:15px Arial"><main style="padding:28px"><h1>Сделки</h1><p>Поля карточки доступны после перемещения телефона.</p><label>Комментарий <input placeholder="Введите комментарий"></label></main></body></html>'}));
     ctx.on('page',page=>page.on('pageerror',error=>errors.push(error.message)));
     return ctx;

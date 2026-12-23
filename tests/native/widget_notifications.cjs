@@ -17,7 +17,8 @@ const root = path.resolve(__dirname, '../..');
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await context.route('https://omkr.amocrm.ru/**', route => route.fulfill({contentType:'text/html',body:
+    await context.route('https://omkr.amocrm.ru/**', route => route.request().url().endsWith('/fonts/onest.ttf')?
+      route.fulfill({contentType:'font/ttf',path:path.join(root,'amo-widget/fonts/onest.ttf')}):route.fulfill({contentType:'text/html',body:
       '<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Проверка телефона RATS</title></head><body><main><h1>Сделки</h1><p>Проверочный список сделок. Карточка клиента закрыта.</p></main></body></html>'}));
     await page.goto('https://omkr.amocrm.ru/leads/pipeline/');
     await page.evaluate(() => {
@@ -132,6 +133,8 @@ const root = path.resolve(__dirname, '../..');
     assert.ok(page.url().endsWith('/contacts/detail/123'));
     assert.equal(context.pages().length,1);
     assert.equal(await page.evaluate(()=>fixture.pageHides),0);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(await page.locator('.rats-agent-dot').evaluate(el=>getComputedStyle(el).animationName),'none');
     const screenshot=path.join(root,'artifacts/widget-550-incoming.png');
     fs.mkdirSync(path.dirname(screenshot),{recursive:true});
     await page.screenshot({path:screenshot,fullPage:true});
@@ -230,6 +233,13 @@ const root = path.resolve(__dirname, '../..');
       fixture.card=true;history.pushState({},'','/leads/detail/101');widget.callbacks.render();widget.callbacks.init();
     });
     await page.locator('.rats-start:enabled').waitFor();
+    await page.evaluate(async()=>{
+      await document.fonts.load('12px "RATS Onest"');
+      document.querySelector('main').style.width='340px';
+    });
+    assert.ok(await page.locator('#rats-widget-root').evaluate(el=>getComputedStyle(el).fontFamily.includes('RATS Onest')));
+    fs.mkdirSync(path.join(root,'.runtime'),{recursive:true});
+    await page.locator('#rats-widget-root').screenshot({path:path.join(root,'.runtime/widget-5100-card.png')});
     const micBefore=await page.evaluate(()=>fixture.micRequests);
     await page.evaluate(()=>{fixture.ua.events.unregistered();fixture.delayRegistration=true;});
     await page.locator('.rats-start').click();

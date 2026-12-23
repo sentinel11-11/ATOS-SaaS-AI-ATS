@@ -19,6 +19,7 @@ from ats.schemas import phone_from_import
 from ats.webrtc import device_for, pending_calls
 from ats.widget_auth import widget_principal
 from ats.widget_context import browser_online
+from ats.widget_tags import read_cursor, read_tags, require_tag, tagged_leads
 from ats.workspace_service import audit
 
 router = APIRouter(prefix="/api/v1/amo/widget/v2/dialer", tags=["sequential widget dialer"])
@@ -243,6 +244,13 @@ def has_card_status(lead, field_id, value_id):
                for field in lead.get("custom_fields_values") or [])
 
 
+@router.get("/tags")
+def tags(response: Response, auth=Depends(widget_principal), db=Depends(session)):
+    response.headers["Cache-Control"] = "no-store"
+    with crm_connection(db, auth) as crm:
+        return {"ok": True, "tags": read_tags(crm)}
+
+
 @router.get("/pipelines")
 def pipelines(response: Response, auth=Depends(widget_principal), db=Depends(session)):
     response.headers["Cache-Control"] = "no-store"
@@ -264,10 +272,17 @@ def pipelines(response: Response, auth=Depends(widget_principal), db=Depends(ses
 @router.get("/deals")
 def deals(response: Response, pipeline_id: int = Query(gt=0), status_id: int = Query(gt=0), page: int = Query(1, ge=1, le=10000),
           limit: int = Query(25, ge=1, le=100), card_status_field_id: int | None = Query(None, gt=0),
-          card_status_value_id: int | None = Query(None, gt=0), auth=Depends(widget_principal), db=Depends(session)):
+          card_status_value_id: int | None = Query(None, gt=0), tag_id: int | None = Query(None, gt=0),
+          cursor: str | None = Query(None, max_length=20), auth=Depends(widget_principal), db=Depends(session)):
     response.headers["Cache-Control"] = "no-store"
     if (card_status_field_id is None) != (card_status_value_id is None):
         raise Problem(422, "card_status_filter_incomplete")
+    if cursor is not None:
+        read_cursor(cursor)
+        if tag_id is None:
+            raise Problem(422, "tag_cursor_invalid")
+    if tag_id is not None and page != 1 and cursor is None:
+        raise Problem(422, "tag_cursor_required")
     with crm_connection(db, auth) as crm:
         params = {"filter[responsible_user_id][0]": auth.amo_user_id,
             "filter[statuses][0][pipeline_id]": pipeline_id, "filter[statuses][0][status_id]": status_id,
@@ -283,13 +298,22 @@ def deals(response: Response, pipeline_id: int = Query(gt=0), status_id: int = Q
             if not field or field["id"] != card_status_field_id or card_status_value_id not in {value["id"] for value in field["values"]}:
                 raise Problem(409, "card_status_filter_changed")
             params[f"filter[custom_fields_values][{card_status_field_id}][0]"] = card_status_value_id
-        response = crm.read("/api/v4/leads", params)
-        rows = [row for row in response.get("_embedded", {}).get("leads", [])
-                if int(row.get("responsible_user_id") or 0) == auth.amo_user_id
+        def matches(row):
+            return (int(row.get("responsible_user_id") or 0) == auth.amo_user_id
                 and int(row.get("pipeline_id") or 0) == pipeline_id and int(row.get("status_id") or 0) == status_id
                 and (card_status_field_id is None or has_card_status(row, card_status_field_id, card_status_value_id))
-                and not row.get("is_deleted") and not row.get("deleted_at")]
-        rows = sorted(rows, key=lambda row: int(row["id"]), reverse=True)[:limit]
+                and not row.get("is_deleted") and not row.get("deleted_at"))
+
+        next_cursor = None
+        if tag_id is not None:
+            require_tag(crm, tag_id)
+            rows, next_cursor = tagged_leads(crm, params, tag_id, cursor, limit, matches)
+            has_more = next_cursor is not None
+        else:
+            response = crm.read("/api/v4/leads", params)
+            rows = sorted((row for row in response.get("_embedded", {}).get("leads", []) if matches(row)),
+                          key=lambda row: int(row["id"]), reverse=True)[:limit]
+            has_more = bool(response.get("_links", {}).get("next"))
         ids = [int(link["id"]) for row in rows for link in linked_contacts(row)[:10]]
         by_id = read_contacts(crm, ids)
         result = []
@@ -302,7 +326,8 @@ def deals(response: Response, pipeline_id: int = Query(gt=0), status_id: int = Q
                 result.append({"lead_id": int(row["id"]), "lead_name": str(row.get("name") or "Без названия")[:120],
                                "contact_id": None, "contact_name": "Нет контакта с телефоном", "phone": "", "phones": [],
                                "pipeline_id": pipeline_id, "status_id": status_id})
-        return {"ok": True, "items": result, "page": page, "has_more": bool(response.get("_links", {}).get("next"))}
+        return {"ok": True, "items": result, "page": page, "has_more": has_more,
+                "tag_id": tag_id, "next_cursor": next_cursor}
 
 
 @router.get("")

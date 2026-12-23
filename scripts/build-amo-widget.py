@@ -1,4 +1,4 @@
-"""Package the moderated widget layout with the pinned local SIP library."""
+"""Package the RATS widget with its local font and pinned SIP library."""
 
 import argparse
 import json
@@ -17,8 +17,11 @@ def main():
     files = [source / name for name in ("manifest.json", "script.js", "style.css", "i18n/ru.json")]
     files += sorted((source / "images").glob("*.png"))
     files += sorted((source / "vendor").glob("*"))
+    files += [source / "fonts/onest.ttf", source / "fonts/OFL-Onest.txt"]
     if not (source / "vendor/jssip.min.js").is_file() or not (source / "vendor/LICENSES.txt").is_file():
         parser.error("Build the pinned SIP bundle and include its licenses first")
+    if not all(path.is_file() for path in files):
+        parser.error("Widget sources, the Onest font and its license must be present")
     version = json.loads((source / "manifest.json").read_text())["widget"]["version"]
     if f"var VERSION = '{version}'" not in (source / "script.js").read_text():
         parser.error("Widget source and manifest versions differ")

@@ -42,7 +42,8 @@ def dialer(widget, browser_agent, monkeypatch, factory):
         'pipeline_id': 10 if i <= 5 else 20, 'status_id': 11 if i <= 5 else 21,
         '_embedded': {'contacts': [{'id': 1000+i, 'is_main': True}]}} for i in range(1, 13)}
     data = {'contacts': contacts, 'leads': leads, 'reads': [], 'barrier': None, 'error': None, 'ignore_filters': False,
-            'on_lead_read': None, 'card_fields': [], 'field_page_size': 250, 'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
+            'on_lead_read': None, 'card_fields': [], 'field_page_size': 250,
+            'tags': [], 'tag_page_size': 250, 'lead_page_size': None, 'pipelines': [{'id': pid, 'name': f'Pipeline {pid}',
                 '_embedded': {'statuses': [{'id': pid+1, 'name': f'Stage {pid+1}'}]}} for pid in (10, 20)]}
 
     class CRM(AmoCRM):
@@ -55,6 +56,13 @@ def dialer(widget, browser_agent, monkeypatch, factory):
                 raise data['error']
             if path == '/api/v4/leads/pipelines':
                 return {'_embedded': {'pipelines': data['pipelines']}}
+            if path == '/api/v4/leads/tags':
+                if params and 'filter[id][0]' in params:
+                    return {'_embedded': {'tags': [row for row in data['tags'] if row['id'] == params['filter[id][0]']]}}
+                offset = (int(params['page'])-1)*data['tag_page_size']
+                rows = data['tags'][offset:offset+data['tag_page_size']]
+                return {'_embedded': {'tags': rows}, '_links': {'next': {'href': 'https://untrusted.invalid/tags'}}
+                        if len(data['tags']) > offset+data['tag_page_size'] else {}}
             if path == '/api/v4/leads/custom_fields':
                 offset = (int(params['page'])-1)*data['field_page_size']
                 fields = data['card_fields'][offset:offset+data['field_page_size']]
@@ -82,9 +90,10 @@ def dialer(widget, browser_agent, monkeypatch, factory):
                                 for field in row.get('custom_fields_values') or [])]
                 if path.endswith('leads') and params and 'filter[statuses][0][pipeline_id]' in params:
                     rows.sort(key=lambda row: row['id'], reverse=params.get('order[id]') == 'desc')
-                    offset = (int(params.get('page', 1))-1)*int(params['limit'])
-                    has_more = len(rows) > offset+int(params['limit'])
-                    return {'_embedded': {'leads': rows[offset:offset+int(params['limit'])]},
+                    size = data['lead_page_size'] or int(params['limit'])
+                    offset = (int(params.get('page', 1))-1)*size
+                    has_more = len(rows) > offset+size
+                    return {'_embedded': {'leads': rows[offset:offset+size]},
                             '_links': {'next': {'href': '/api/v4/leads?page=2'}} if has_more else {}}
                 return {'_embedded': {path.rsplit('/', 1)[-1]: rows}}
             if path.startswith('/api/v4/users/'):
@@ -619,4 +628,98 @@ def test_card_status_filter_does_not_change_the_active_queue(card_status_data):
     call_id = advance(dialer, current)['current_call']['call_id']
     assert request(dialer, 'get', '/deals?pipeline_id=20&status_id=21&card_status_field_id=501&card_status_value_id=52')['items']
     retained = request(dialer, 'get')['batch']
+    assert retained['current_call']['call_id'] == call_id and len(retained['items']) == 3
+
+
+@pytest.fixture
+def tag_data(card_status_data):
+    dialer = card_status_data
+    dialer['data']['tags'] = [{'id': 701, 'name': 'VICTORY NEW'}, {'id': 702, 'name': 'но'},
+                             {'id': 703, 'name': 'VICTORY NEW'}]
+    for index in range(1, 13):
+        dialer['leads'][2000+index]['_embedded']['tags'] = [{'id': 701 if index % 2 else 702}]
+        dialer['contacts'][1000+index]['_embedded'] = {'tags': [{'id': 703}]}
+    return dialer
+
+
+def test_lead_tag_catalog_reads_all_pages_and_retains_distinct_ids(tag_data):
+    tag_data['data']['tag_page_size'] = 1
+    tag_data['data']['tags'].append({'id': 701, 'name': 'VICTORY NEW renamed'})
+    response = tag_data['client'].get(BASE+'/tags', headers=tag_data['headers'])
+    assert response.status_code == 200 and response.headers['Cache-Control'] == 'no-store'
+    assert {row['id']: row['name'] for row in response.json()['tags']} == {
+        701: 'VICTORY NEW renamed', 702: 'но', 703: 'VICTORY NEW',
+    }
+    assert [params['page'] for path, params in tag_data['reads'] if path.endswith('/tags')] == [1, 2, 3, 4]
+    assert all(path.startswith('/api/v4/') for path, _ in tag_data['reads'])
+
+
+def test_tag_filter_combines_owner_stage_custom_status_and_cursor_pages(tag_data):
+    query = '/deals?pipeline_id=10&status_id=11&tag_id=701&card_status_field_id=501&card_status_value_id=51&limit=2'
+    first = request(tag_data, 'get', query)
+    assert [row['lead_id'] for row in first['items']] == [2005, 2003]
+    assert first['tag_id'] == 701 and first['has_more'] and first['next_cursor']
+    second = request(tag_data, 'get', query+'&page=2&cursor='+first['next_cursor'])
+    assert [row['lead_id'] for row in second['items']] == [2001] and not second['has_more']
+    assert not request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_id=703')['items'], 'Contact tags must not match lead tags'
+    tag_data['leads'][2002]['_embedded']['tags'].append({'id': 701})
+    assert 2002 in {row['lead_id'] for row in request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_id=701')['items']}
+    assert [row['lead_id'] for row in request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11')['items']] == [2005, 2004, 2003, 2002, 2001]
+
+
+def test_tag_scan_finds_sparse_matches_after_many_raw_pages(tag_data):
+    for lead in tag_data['leads'].values():
+        lead['_embedded']['tags'] = []
+    tag_data['leads'][2001]['_embedded']['tags'] = [{'id': 701}]
+    tag_data['data']['lead_page_size'] = 1
+    result = request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_id=701&limit=2')
+    assert [row['lead_id'] for row in result['items']] == [2001] and not result['has_more']
+    assert [params['page'] for path, params in tag_data['reads'] if path == '/api/v4/leads'] == [1, 2, 3, 4, 5]
+
+
+def test_tag_scan_budget_returns_continuation_instead_of_truncating(tag_data, monkeypatch):
+    monkeypatch.setattr('ats.widget_tags.MAX_SCAN_PAGES', 2)
+    tag_data['data']['lead_page_size'] = 1
+    for lead in tag_data['leads'].values():
+        lead['_embedded']['tags'] = []
+    tag_data['leads'][2001]['_embedded']['tags'] = [{'id': 701}]
+    query = '/deals?pipeline_id=10&status_id=11&tag_id=701'
+    first = request(tag_data, 'get', query)
+    assert first['items'] == [] and first['next_cursor'] == '3:0' and first['has_more']
+    second = request(tag_data, 'get', query+'&cursor='+first['next_cursor'])
+    assert second['items'] == [] and second['next_cursor'] == '5:0'
+    last = request(tag_data, 'get', query+'&cursor='+second['next_cursor'])
+    assert [row['lead_id'] for row in last['items']] == [2001] and not last['has_more']
+
+
+def test_tag_filter_rechecks_membership_and_privacy_if_crm_ignores_filters(tag_data):
+    tag_data['data']['ignore_filters'] = True
+    tag_data['leads'][2005]['responsible_user_id'] = 9999
+    tag_data['leads'][2003]['_embedded']['tags'] = [{'id': 703, 'name': 'VICTORY NEW'}]
+    result = request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_id=701')
+    assert [row['lead_id'] for row in result['items']] == [2001]
+    assert all(params['filter[responsible_user_id][0]'] == tag_data['claims']['user_id']
+               for path, params in tag_data['reads'] if path == '/api/v4/leads')
+
+
+@pytest.mark.parametrize('query', ['tag_id=0', 'tag_id=-1', 'tag_id=oops', 'tag_id=701&cursor=oops',
+                                  'tag_id=701&cursor=0:0', 'tag_id=701&cursor=10001:0',
+                                  'tag_id=701&cursor=1:250', 'cursor=1:0', 'tag_id=701&page=2'])
+def test_invalid_tag_and_cursor_filters_fail_before_reading_leads(tag_data, query):
+    request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&'+query, expected=422)
+    assert not tag_data['reads']
+
+
+def test_removed_tag_does_not_fall_back_to_an_unfiltered_list(tag_data):
+    tag_data['data']['tags'] = []
+    result = request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_id=701', expected=409)
+    assert result['error'] == 'tag_filter_changed'
+    assert not any(path == '/api/v4/leads' for path, _ in tag_data['reads'])
+
+
+def test_tag_filter_keeps_the_existing_active_queue(tag_data):
+    current = batch(tag_data, start=True)
+    call_id = advance(tag_data, current)['current_call']['call_id']
+    assert request(tag_data, 'get', '/deals?pipeline_id=20&status_id=21&tag_id=701')['items']
+    retained = request(tag_data, 'get')['batch']
     assert retained['current_call']['call_id'] == call_id and len(retained['items']) == 3
