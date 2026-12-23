@@ -6,6 +6,7 @@ from ats.domain import Problem
 CRM_PAGE_SIZE = 250
 MAX_SCAN_PAGES = 5
 MAX_CRM_PAGE = 10000
+MAX_SELECTED_TAGS = 50
 
 
 def read_tags(crm):
@@ -21,15 +22,17 @@ def read_tags(crm):
     raise Rejected("crm_tags_page_limit")
 
 
-def require_tag(crm, tag_id):
-    result = crm.read("/api/v4/leads/tags", {"filter[id][0]": tag_id, "limit": 1})
-    if not any(str(row.get("id")) == str(tag_id) for row in result.get("_embedded", {}).get("tags", [])):
+def require_tags(crm, tag_ids):
+    params = {f"filter[id][{index}]": ident for index, ident in enumerate(tag_ids)}
+    result = crm.read("/api/v4/leads/tags", {**params, "limit": len(tag_ids)})
+    found = {str(row.get("id")) for row in result.get("_embedded", {}).get("tags", [])}
+    if not {str(ident) for ident in tag_ids}.issubset(found):
         raise Problem(409, "tag_filter_changed")
 
 
-def has_tag(lead, tag_id):
+def has_any_tag(lead, tag_ids):
     # Tags on the linked contact are deliberately not considered.
-    return any(str(row.get("id")) == str(tag_id)
+    return any(str(row.get("id")) in tag_ids
                for row in lead.get("_embedded", {}).get("tags") or [])
 
 
@@ -45,7 +48,7 @@ def read_cursor(cursor):
     return page, offset
 
 
-def tagged_leads(crm, params, tag_id, cursor, limit, matches):
+def tagged_leads(crm, params, tag_ids, cursor, limit, matches):
     """Scan only own stage/status matches, returning a continuation for the rest.
 
     The public SDK lead filters do not expose a tag condition. Matching actual
@@ -53,6 +56,7 @@ def tagged_leads(crm, params, tag_id, cursor, limit, matches):
     A bounded scan can return a short page; the cursor still advances safely.
     """
     page, offset = read_cursor(cursor)
+    tag_ids = {str(ident) for ident in tag_ids}
     selected = []
     for _ in range(MAX_SCAN_PAGES):
         response = crm.read("/api/v4/leads", {**params, "page": page, "limit": CRM_PAGE_SIZE})
@@ -61,7 +65,7 @@ def tagged_leads(crm, params, tag_id, cursor, limit, matches):
         has_more = bool(response.get("_links", {}).get("next"))
         for index in range(offset, len(rows)):
             row = rows[index]
-            if matches(row) and has_tag(row, tag_id):
+            if matches(row) and has_any_tag(row, tag_ids):
                 selected.append(row)
             if len(selected) == limit:
                 if index + 1 < len(rows):

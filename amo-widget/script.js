@@ -5,7 +5,7 @@ define(['jquery'], function ($) {
     if(window.RATSPhoneWidget)return window.RATSPhoneWidget;
     var self = this;
     window.RATSPhoneWidget=self;
-    var VERSION = '5.10.0';
+    var VERSION = '5.11.0';
     var BRAND_ICON = '<svg class="rats-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+
       '<path d="M7 34C4 0 58-2 57 34M8 30h5v15H9q-5 0-5-7t4-8M56 30h-5v15h5q5 0 5-7t-5-8M55 46q-2 10-15 10h-3"/>'+
       '<path fill="currentColor" stroke="none" d="M20 31C8 16 29 11 30 23h4c1-12 22-7 10 8l2 5-10 15q-4 5-8 0L18 36z"/>'+
@@ -996,7 +996,9 @@ define(['jquery'], function ($) {
     var dialerPipeline='',dialerStage='',dialerLimit=10,dialerDefaults=true;
     var dialerMetaLoading=false,dialerMetaRequest=0,dialerDealsRequest=0,dialerDealsLoaded=false;
     var dialerMetaReady=false,dialerStatusFields=[],dialerStatusField='',dialerCardStatus='';
-    var dialerTags=[],dialerTag='',dialerNextCursor=null;
+    var dialerTags=[],dialerTagIds=[],dialerNextCursor=null;
+    var dialerTagsOpen=false,dialerTagQuery='',dialerTagVisible=50,dialerTagRevision=0,dialerTagSignature='';
+    var MAX_SELECTED_TAGS=50;
     var dialerHasMore=false,dialerLoading=false,dialerError='',dialerMessage='',dialerSignature='';
     var dialerDelayDraft='0',dialerDelayDirty=false,dialerDelayLocal=false,dialerControlBusy=false,dialerWaitUntil=0;
     var DIALER_STATES={draft:'Готов к запуску',running:'Обзвон идёт',paused:'Пауза',completed:'Обзвон завершён',stopped:'Очередь остановлена'};
@@ -1013,6 +1015,8 @@ define(['jquery'], function ($) {
       card_status_filter_unavailable:'Обновите сервер ATС для фильтра по статусу карточки',
       tag_filter_changed:'Тег удалён или недоступен в amoCRM. Нажмите «Сбросить параметры» и выберите тег заново.',
       tag_filter_unavailable:'Обновите сервер АТС для фильтра по тегам сделки',
+      tag_multiselect_unavailable:'Обновите сервер АТС для выбора нескольких тегов сделки',
+      tag_selection_limit:'Можно выбрать до 50 тегов',
       tag_cursor_invalid:'Не удалось продолжить список. Нажмите «Показать сделки» для обновления.',
       tag_cursor_required:'Обновите список кнопкой «Показать сделки»',
       tag_scan_limit:'Слишком большая выборка. Уточните воронку, этап или статус карточки.'};
@@ -1042,6 +1046,9 @@ define(['jquery'], function ($) {
     }
     function dialerWait(){return dialer&&dialer.state==='running'&&!dialer.current_call?Math.max(0,Math.ceil((dialerWaitUntil-Date.now())/1000)):0;}
     function dialerInput(event){
+      if(event.target.classList.contains('rats-dialer-tag-search')){
+        dialerTagQuery=event.target.value;dialerTagVisible=50;dialerTagsDraw();return;
+      }
       if(!event.target.classList.contains('rats-dialer-delay'))return;
       dialerDelayDraft=event.target.value;dialerDelayDirty=true;dialerDraw();
     }
@@ -1056,7 +1063,15 @@ define(['jquery'], function ($) {
         '<label>Сделок<input class="rats-dialer-limit" aria-label="Количество сделок" type="number" min="1" max="100" value="10"></label>'+
         '<label class="rats-dialer-status-field-label" hidden>Поле статуса<select class="rats-dialer-status-field" aria-label="Поле статуса карточки"></select></label>'+
         '<label class="rats-dialer-card-status-label">Статус карточки<select class="rats-dialer-card-status" aria-label="Статус карточки"></select></label>'+
-        '<label class="rats-dialer-tag-label">Тег сделки<select class="rats-dialer-tag" aria-label="Тег сделки"></select></label>'+
+        '<div class="rats-dialer-tag-field"><span id="rats-dialer-tag-label">Теги сделки</span>'+
+        '<button type="button" class="rats-dialer-tag-toggle rats-text" aria-labelledby="rats-dialer-tag-label rats-dialer-tag-summary" aria-controls="rats-dialer-tag-panel" aria-expanded="false"><span id="rats-dialer-tag-summary">Все теги</span><span aria-hidden="true">⌄</span></button>'+
+        '<div class="rats-dialer-tag-chips" role="group" aria-label="Выбранные теги"></div>'+
+        '<div id="rats-dialer-tag-panel" class="rats-dialer-tag-panel" hidden><label for="rats-dialer-tag-search">Поиск тегов</label>'+
+        '<input type="search" id="rats-dialer-tag-search" class="rats-dialer-tag-search" placeholder="Найти тег…" maxlength="120" autocomplete="off" aria-controls="rats-dialer-tag-options">'+
+        '<div id="rats-dialer-tag-options" class="rats-dialer-tag-options" role="group" aria-label="Доступные теги"></div>'+
+        '<button type="button" class="rats-dialer-tag-more rats-text" hidden>Показать ещё теги</button>'+
+        '<div class="rats-dialer-tag-actions"><small class="rats-dialer-tag-count" role="status" aria-live="polite"></small><button type="button" class="rats-dialer-tag-clear rats-text">Снять все</button></div></div>'+
+        '<small class="rats-dialer-tag-hint">Без ограничения по тегам</small></div>'+
         '<div class="rats-dialer-filter-actions"><button type="button" class="rats-dialer-load rats-primary">Показать сделки</button><button type="button" class="rats-dialer-reset rats-text" title="Сбросить фильтры, количество и отметки в списке. Очередь сохраняется.">Сбросить параметры</button></div></div>'+
         '<div class="rats-dialer-selection"><div class="rats-dialer-subheading"><strong>Выбор контактов</strong><button type="button" class="rats-dialer-all rats-text">Выбрать показанные</button></div>'+
         '<div class="rats-dialer-candidates"></div><div class="rats-dialer-selection-actions"><button type="button" class="rats-dialer-add rats-primary">Добавить выбранные</button><button type="button" class="rats-dialer-more rats-text" hidden>Следующие сделки</button></div></div>'+
@@ -1069,7 +1084,7 @@ define(['jquery'], function ($) {
     }
     function dialerDraw(){
       var panel=document.getElementById('rats-dialer');if(!panel)return;
-      panel.hidden=!dialerOpen||!phoneExpanded;if(!dialerOpen||!phoneExpanded)return;
+      panel.hidden=!dialerOpen||!phoneExpanded;if(!dialerOpen||!phoneExpanded){dialerTagsOpen=false;return;}
       var counts=dialer&&dialer.counts||{},active=dialer&&dialer.current_call;
       var running=!!dialer&&dialer.state==='running',closed=!!dialer&&['completed','stopped'].indexOf(dialer.state)>=0;
       var other=running&&dialer.session_id!==agentId;
@@ -1094,7 +1109,7 @@ define(['jquery'], function ($) {
       ['pipeline','stage','limit'].forEach(function(field){dialerElement('rats-dialer-'+field).disabled=dialerMetaLoading;});
       dialerElement('rats-dialer-status-field').disabled=dialerMetaLoading||!dialerMetaReady;
       dialerElement('rats-dialer-card-status').disabled=dialerMetaLoading||!dialerMetaReady||!dialerStatusField;
-      dialerElement('rats-dialer-tag').disabled=dialerMetaLoading||!dialerMetaReady;
+      dialerTagsDraw();
       dialerElement('rats-dialer-all').disabled=dialerLoading||dialerMetaLoading||!dialerDeals.some(function(row){return !!row.phone;});
       dialerElement('rats-dialer-more').disabled=dialerLoading||dialerMetaLoading;
       panel.querySelectorAll('.rats-dialer-check').forEach(function(input){input.disabled=dialerLoading||dialerMetaLoading||input.getAttribute('data-callable')!=='1';});
@@ -1166,16 +1181,65 @@ define(['jquery'], function ($) {
       var statuses=dialerApi('/dialer/card-statuses','GET').catch(function(e){if(e.status===404)throw{code:'card_status_filter_unavailable'};throw e;});
       var tags=dialerApi('/dialer/tags','GET').catch(function(e){if(e.status===404)throw{code:'tag_filter_unavailable'};throw e;});
       return Promise.all([dialerApi('/dialer/pipelines','GET'),statuses,tags]).then(function(results){
-        if(request!==dialerMetaRequest)return;dialerPipelines=results[0].pipelines||[];dialerStatusFields=results[1].fields||[];dialerTags=results[2].tags||[];dialerMetaReady=true;dialerFilters();
+        if(request!==dialerMetaRequest)return;dialerPipelines=results[0].pipelines||[];dialerStatusFields=results[1].fields||[];dialerTags=results[2].tags||[];dialerTagRevision++;dialerMetaReady=true;dialerFilters();
       }).catch(function(e){if(request===dialerMetaRequest)dialerError=dialerText(e.code)||serverError(e);})
         .finally(function(){if(request===dialerMetaRequest){dialerMetaLoading=false;dialerDraw();}});
     }
     function dialerTagOptions(){
-      var field=dialerElement('rats-dialer-tag');if(!field)return;field.textContent='';
-      dialerOption(field,'','Все теги');
-      dialerTags.forEach(function(row){dialerOption(field,String(row.id),row.name);});
-      if(dialerTag&&!dialerTags.some(function(row){return String(row.id)===dialerTag;}))dialerOption(field,dialerTag,'Тег недоступен — сбросьте фильтр');
-      field.value=dialerTag;
+      dialerTagSignature='';dialerTagsDraw();
+    }
+    function dialerTagName(id){
+      var row=dialerTags.find(function(tag){return String(tag.id)===id;});
+      return row?row.name:'Тег недоступен (#'+id+')';
+    }
+    function dialerTagsDraw(){
+      var toggle=dialerElement('rats-dialer-tag-toggle');if(!toggle)return;
+      var locked=dialerMetaLoading||!dialerMetaReady,panel=dialerElement('rats-dialer-tag-panel');
+      toggle.disabled=locked;toggle.setAttribute('aria-expanded',String(dialerTagsOpen));panel.hidden=!dialerTagsOpen;
+      var search=dialerElement('rats-dialer-tag-search');search.disabled=locked;
+      if(search.value!==dialerTagQuery)search.value=dialerTagQuery;
+      var chips=dialerElement('rats-dialer-tag-chips');
+      if(dialerTagsOpen&&chips.parentNode!==panel)search.after(chips);
+      else if(!dialerTagsOpen&&chips.parentNode===panel)toggle.after(chips);
+      var signature=JSON.stringify([dialerTagRevision,dialerTagIds,dialerTagQuery,dialerTagVisible,locked]);
+      if(signature===dialerTagSignature)return;dialerTagSignature=signature;
+      safeText(document.getElementById('rats-dialer-tag-summary'),!dialerTagIds.length?'Все теги':dialerTagIds.length===1?dialerTagName(dialerTagIds[0]):'Выбрано тегов: '+dialerTagIds.length);
+      safeText(dialerElement('rats-dialer-tag-hint'),dialerTagIds.length?'Подойдут сделки с любым из выбранных тегов':'Без ограничения по тегам');
+      var active=document.activeElement,focused=active&&active.classList.contains('rats-dialer-tag-check')?active.value:null;
+      chips.replaceChildren();chips.hidden=!dialerTagIds.length;
+      dialerTagIds.forEach(function(id){
+        var chip=document.createElement('button');chip.type='button';chip.className='rats-dialer-tag-chip';chip.setAttribute('data-tag-remove',id);chip.disabled=locked;
+        var name=dialerTagName(id);chip.setAttribute('aria-label','Убрать тег '+name);chip.title=name;
+        var text=document.createElement('span');text.textContent=name;var cross=document.createElement('span');cross.textContent='×';cross.setAttribute('aria-hidden','true');chip.append(text,cross);chips.appendChild(chip);
+      });
+      var words=dialerTagQuery.trim().toLocaleLowerCase('ru-RU').split(/\s+/).filter(Boolean);
+      var matching=dialerTags.filter(function(tag){var name=tag.name.toLocaleLowerCase('ru-RU');return words.every(function(word){return name.indexOf(word)>=0;});});
+      var list=dialerElement('rats-dialer-tag-options'),scroll=list.scrollTop;list.replaceChildren();
+      var names=Object.create(null);dialerTags.forEach(function(tag){names[tag.name]=(names[tag.name]||0)+1;});
+      matching.slice(0,dialerTagVisible).forEach(function(tag){
+        var label=document.createElement('label');label.className='rats-dialer-tag-option';
+        var check=document.createElement('input');check.type='checkbox';check.className='rats-dialer-tag-check';check.value=String(tag.id);check.checked=dialerTagIds.indexOf(check.value)>=0;check.disabled=locked||!check.checked&&dialerTagIds.length>=MAX_SELECTED_TAGS;
+        var text=document.createElement('span');text.textContent=tag.name+(names[tag.name]>1?' (#'+tag.id+')':'');label.append(check,text);list.appendChild(label);
+      });
+      if(!matching.length){var empty=document.createElement('p');empty.className='rats-dialer-empty';empty.textContent=dialerTagQuery?'Теги не найдены':'В аккаунте пока нет тегов';list.appendChild(empty);}
+      list.scrollTop=scroll;
+      if(focused&&dialerTagsOpen){var restored=Array.from(list.querySelectorAll('input')).find(function(input){return input.value===focused;});if(restored)restored.focus({preventScroll:true});}
+      dialerElement('rats-dialer-tag-more').hidden=matching.length<=dialerTagVisible;
+      dialerElement('rats-dialer-tag-more').disabled=locked;
+      dialerElement('rats-dialer-tag-clear').disabled=locked||!dialerTagIds.length;
+      safeText(dialerElement('rats-dialer-tag-count'),'Найдено: '+matching.length+' · выбрано '+dialerTagIds.length+' / '+MAX_SELECTED_TAGS);
+    }
+    function dialerSetTag(id,selected){
+      if(dialerMetaLoading||!dialerMetaReady)return;
+      if(selected){if(dialerTagIds.indexOf(id)>=0||dialerTagIds.length>=MAX_SELECTED_TAGS||!dialerTags.some(function(tag){return String(tag.id)===id;}))return;dialerTagIds.push(id);}
+      else dialerTagIds=dialerTagIds.filter(function(value){return value!==id;});
+      dialerTagIds.sort(function(a,b){return Number(a)-Number(b);});dialerClearCandidates();
+    }
+    function dialerTagKey(event){
+      var field=dialerElement('rats-dialer-tag-field');
+      if(event.key==='Escape'&&dialerTagsOpen&&field&&field.contains(event.target)){
+        event.preventDefault();dialerTagsOpen=false;dialerTagsDraw();dialerElement('rats-dialer-tag-toggle').focus();
+      }
     }
     function dialerShow(){
       journalOpen=false;dialerOpen=true;setPhoneExpanded(true,true);if(dialer&&dialer.state==='running')dialerPicking=false;dialerEnsure();dialerDraw();
@@ -1189,12 +1253,12 @@ define(['jquery'], function ($) {
     }
     function dialerReset(){
       if(dialerBusy||dialerMetaLoading)return;
-      dialerDefaults=false;dialerPipeline='';dialerStage='';dialerStatusField='';dialerCardStatus='';dialerTag='';dialerLimit=10;dialerPicking=true;
+      dialerDefaults=false;dialerPipeline='';dialerStage='';dialerStatusField='';dialerCardStatus='';dialerTagIds=[];dialerTagQuery='';dialerTagsOpen=false;dialerTagVisible=50;dialerLimit=10;dialerPicking=true;
       dialerClearCandidates();dialerFilters();dialerMessage='Параметры сброшены. Очередь и текущий звонок сохранены.';dialerDraw();dialerMetadata();
     }
     function dialerDrawCandidates(){
       var list=dialerElement('rats-dialer-candidates');if(!list)return;list.textContent='';
-      if(!dialerDeals.length){var empty=document.createElement('p');empty.className='rats-dialer-empty';empty.textContent=dialerLoading?'Загружаем сделки…':dialerDealsLoaded?(dialerTag&&dialerHasMore?'В этой части списка совпадений по тегу нет. Нажмите «Следующие сделки».':'По этому фильтру ваши сделки не найдены.'):'Выберите воронку и этап, затем нажмите «Показать сделки».';list.appendChild(empty);}
+      if(!dialerDeals.length){var empty=document.createElement('p');empty.className='rats-dialer-empty';empty.textContent=dialerLoading?'Загружаем сделки…':dialerDealsLoaded?(dialerTagIds.length&&dialerHasMore?'В этой части списка совпадений по тегам нет. Нажмите «Следующие сделки».':'По этому фильтру ваши сделки не найдены.'):'Выберите воронку и этап, затем нажмите «Показать сделки».';list.appendChild(empty);}
       dialerDeals.forEach(function(row){
         var label=document.createElement('label');label.className='rats-dialer-candidate';
         var input=document.createElement('input');input.type='checkbox';input.className='rats-dialer-check';input.value=String(row.lead_id);input.disabled=!row.phone;input.setAttribute('data-callable',row.phone?'1':'0');input.checked=!!dialerSelected[row.lead_id];label.appendChild(input);
@@ -1205,15 +1269,15 @@ define(['jquery'], function ($) {
     function dialerLoadDeals(more){
       if(dialerLoading||dialerMetaLoading||!dialerMetaReady)return;var pipeline=dialerElement('rats-dialer-pipeline').value,stage=dialerElement('rats-dialer-stage').value;
       if(!pipeline||!stage){dialerError='Выберите воронку и этап';dialerDraw();return;}
-      if(more&&dialerTag&&!dialerNextCursor){dialerError=DIALER_REASONS.tag_cursor_invalid;dialerDraw();return;}
+      if(more&&dialerTagIds.length&&!dialerNextCursor){dialerError=DIALER_REASONS.tag_cursor_invalid;dialerDraw();return;}
       var limit=Math.max(1,Math.min(100,parseInt(dialerElement('rats-dialer-limit').value,10)||10)),request=++dialerDealsRequest;
-      var tag=dialerTag,cursor=more?dialerNextCursor:null;
+      var tags=dialerTagIds.slice(),cursor=more?dialerNextCursor:null;dialerTagsOpen=false;
       dialerElement('rats-dialer-limit').value=limit;dialerLimit=limit;dialerPipeline=pipeline;dialerStage=stage;dialerPage=more?dialerPage+1:1;dialerLoading=true;dialerError='';dialerMessage='';dialerDraw();
       var query='/dialer/deals?pipeline_id='+encodeURIComponent(pipeline)+'&status_id='+encodeURIComponent(stage)+'&limit='+limit+'&page='+dialerPage;
       if(dialerCardStatus)query+='&card_status_field_id='+encodeURIComponent(dialerStatusField)+'&card_status_value_id='+encodeURIComponent(dialerCardStatus);
-      if(tag){query+='&tag_id='+encodeURIComponent(tag);if(cursor)query+='&cursor='+encodeURIComponent(cursor);}
+      if(tags.length){tags.forEach(function(tag){query+='&tag_ids='+encodeURIComponent(tag);});if(cursor)query+='&cursor='+encodeURIComponent(cursor);}
       dialerApi(query,'GET')
-        .then(function(result){if(request!==dialerDealsRequest)return;if(tag&&String(result.tag_id)!==tag)throw{code:'tag_filter_unavailable'};if(tag&&result.has_more&&typeof result.next_cursor!=='string')throw{code:'tag_cursor_invalid'};dialerNextCursor=result.next_cursor||null;dialerDeals=result.items||[];dialerDealsLoaded=true;dialerHasMore=!!result.has_more;dialerSelected={};dialerLoading=false;dialerDrawCandidates();})
+        .then(function(result){if(request!==dialerDealsRequest)return;if(tags.length&&(!Array.isArray(result.tag_ids)||JSON.stringify(result.tag_ids.map(String).sort(function(a,b){return Number(a)-Number(b);}))!==JSON.stringify(tags)||result.tag_match!=='any'))throw{code:'tag_multiselect_unavailable'};if(tags.length&&result.has_more&&typeof result.next_cursor!=='string')throw{code:'tag_cursor_invalid'};dialerNextCursor=result.next_cursor||null;dialerDeals=result.items||[];dialerDealsLoaded=true;dialerHasMore=!!result.has_more;dialerSelected={};dialerLoading=false;dialerDrawCandidates();})
         .catch(function(e){if(request!==dialerDealsRequest)return;if(more)dialerPage--;dialerError=DIALER_REASONS[e.code]||serverError(e);})
         .finally(function(){if(request===dialerDealsRequest){dialerLoading=false;dialerDraw();}});
     }
@@ -1265,7 +1329,7 @@ define(['jquery'], function ($) {
       if(!alive||!principal||dialerBusy)return;
       if(dialerOwner!==dialerIdentity()){
         var changed=!!dialerOwner;dialerOwner=dialerIdentity();dialerKnown=false;dialer=null;dialerDelayDraft='0';dialerDelayDirty=false;dialerDelayLocal=false;dialerWaitUntil=0;dialerError='';dialerSignature='';
-        if(changed){dialerMetaRequest++;dialerMetaLoading=false;dialerMetaReady=false;dialerPipelines=[];dialerStatusFields=[];dialerTags=[];dialerPipeline='';dialerStage='';dialerStatusField='';dialerCardStatus='';dialerTag='';dialerDefaults=true;dialerFilters();}
+        if(changed){dialerMetaRequest++;dialerMetaLoading=false;dialerMetaReady=false;dialerPipelines=[];dialerStatusFields=[];dialerTags=[];dialerTagRevision++;dialerPipeline='';dialerStage='';dialerStatusField='';dialerCardStatus='';dialerTagIds=[];dialerTagQuery='';dialerTagsOpen=false;dialerTagVisible=50;dialerDefaults=true;dialerFilters();}
         dialerClearCandidates();if(changed&&dialerOpen)dialerMetadata();
       }
       if(dialerKnown&&!dialerOpen&&(!dialer||['completed','stopped'].indexOf(dialer.state)>=0))return;
@@ -1296,6 +1360,16 @@ define(['jquery'], function ($) {
     }
     function dialerClick(event){
       var target=event.target.closest('button,input');if(!target)return;
+      if(target.classList.contains('rats-dialer-tag-toggle')){
+        dialerTagsOpen=!dialerTagsOpen;dialerTagsDraw();
+        if(dialerTagsOpen){var search=dialerElement('rats-dialer-tag-search');search.focus({preventScroll:true});search.select();var panel=dialerElement('rats-dialer-tag-panel');if(panel.scrollIntoView)panel.scrollIntoView({block:'start'});}return;
+      }
+      if(target.hasAttribute('data-tag-remove')){
+        dialerSetTag(target.getAttribute('data-tag-remove'),false);
+        (dialerElement('rats-dialer-tag-chips').querySelector('button')||dialerElement('rats-dialer-tag-toggle')).focus({preventScroll:true});return;
+      }
+      if(target.classList.contains('rats-dialer-tag-clear')){dialerTagIds=[];dialerClearCandidates();return;}
+      if(target.classList.contains('rats-dialer-tag-more')){dialerTagVisible+=50;dialerTagsDraw();return;}
       if(target.classList.contains('rats-dialer-picker')){dialerPicking=!dialerPicking;dialerDraw();}
       if(target.classList.contains('rats-dialer-load'))dialerLoadDeals(false);
       if(target.classList.contains('rats-dialer-reset'))dialerReset();
@@ -1388,6 +1462,8 @@ define(['jquery'], function ($) {
       resolveCard(ctx,phone).then(function(c){startCall(c,phone);}).catch(function(){setError('Номер не принадлежит контакту карточки');});
     }
     function click(e) {
+      var tags=dialerElement('rats-dialer-tag-field');
+      if(dialerTagsOpen&&tags&&!tags.contains(e.target)){dialerTagsOpen=false;dialerTagsDraw();}
       var journalPanel=document.getElementById('rats-journal');
       if(journalPanel&&journalPanel.contains(e.target)){journalClick(e);return;}
       var dialerPanel=document.getElementById('rats-dialer');
@@ -1434,7 +1510,7 @@ define(['jquery'], function ($) {
       if(t.classList.contains('rats-refresh')){e.preventDefault();delete cardCache[context().key];syncCard(true);}
     }
     function changeMode(e){
-      if(e.target.classList.contains('rats-dialer-tag')){dialerTag=e.target.value;dialerClearCandidates();return;}
+      if(e.target.classList.contains('rats-dialer-tag-check')){dialerSetTag(e.target.value,e.target.checked);return;}
       if(e.target.classList.contains('rats-dialer-status-field')||e.target.classList.contains('rats-dialer-card-status')){
         if(e.target.classList.contains('rats-dialer-status-field')){dialerStatusField=e.target.value;dialerCardStatus='';dialerCardStatuses();}else dialerCardStatus=e.target.value;
         dialerClearCandidates();return;
@@ -1498,7 +1574,7 @@ define(['jquery'], function ($) {
         if(!wired){document.addEventListener('click',navigateCard,true);document.addEventListener('click',click,false);document.addEventListener('change',changeMode,false);document.addEventListener('input',dialerInput,false);
           document.addEventListener('pointerdown',phonePointerDown,false);document.addEventListener('pointermove',phonePointerMove,false);
           document.addEventListener('pointerup',phonePointerEnd,false);document.addEventListener('pointercancel',phonePointerEnd,false);document.addEventListener('lostpointercapture',phonePointerEnd,false);
-          document.addEventListener('keydown',phonePositionKey,false);window.addEventListener('resize',phoneViewportChanged);
+          document.addEventListener('keydown',phonePositionKey,false);document.addEventListener('keydown',dialerTagKey,false);window.addEventListener('resize',phoneViewportChanged);
           document.addEventListener('pointerdown',unlockOnGesture,true);document.addEventListener('keydown',unlockOnGesture,true);wired=true;}
         autoIdentify();
         setTimeout(function(){syncCard(false);draw();},0);

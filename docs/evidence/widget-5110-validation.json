@@ -1,0 +1,28 @@
+{
+  "base_revision": "04a2a80",
+  "widget_version": "5.11.0",
+  "feature": "searchable_multiple_lead_tags",
+  "tag_match": "any",
+  "max_selected_tags": 50,
+  "legacy_single_tag_api": "compatible",
+  "backend_tests": 653,
+  "backend_duration_seconds": 230.74,
+  "focused_dialer_tests": 79,
+  "frontend_tests": 128,
+  "frontend_duration_seconds": 16.57,
+  "focused_widget_tests": 54,
+  "native_scenarios": {
+    "parallel-amd-bulk": {"result": "passed", "duration_seconds": 26.77}
+  },
+  "chromium_fixtures": {
+    "tag_search_and_selection": "passed",
+    "dialer_10_calls_and_history": "passed",
+    "drag": "passed",
+    "notifications": "passed"
+  },
+  "production_build": "passed",
+  "archive_source_check": "passed",
+  "schema_migration": false,
+  "dialplan_change": false,
+  "production_deployment": false
+}

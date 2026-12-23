@@ -70,71 +70,138 @@ function mountTagDialer(handler){
 }
 async function openTagDialer(){await flush();document.querySelector('.rats-agent-dialer').click();await flush();}
 
-it('combines the lead tag with pipeline, stage and custom status using signed uncached reads',async()=>{
-  const signed=mountTagDialer(path=>path==='/dialer/deals'?{ok:true,tag_id:701,items:[taggedCandidate],has_more:false}:undefined);
-  await openTagDialer();
-  expect([...document.querySelector('.rats-dialer-tag').options].map(option=>option.textContent)).toEqual(['Все теги','VICTORY NEW','но','<img src=x>']);
+function chooseTags(...ids){
+  const selected=[...document.querySelectorAll('[data-tag-remove]')].map(button=>button.getAttribute('data-tag-remove'));
+  selected.filter(id=>!ids.includes(id)).forEach(id=>document.querySelector('[data-tag-remove="'+id+'"]').click());
+  if(document.querySelector('.rats-dialer-tag-toggle').getAttribute('aria-expanded')==='false')document.querySelector('.rats-dialer-tag-toggle').click();
+  ids.forEach(id=>{const check=document.querySelector('.rats-dialer-tag-check[value="'+id+'"]');if(!check.checked)check.click();});
+}
+function searchTags(query){
+  const input=document.querySelector('.rats-dialer-tag-search');input.value=query;input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+const tagResponse=(ids,items=[taggedCandidate],extra={})=>({ok:true,tag_ids:ids,tag_match:'any',items,has_more:false,...extra});
+
+it('combines multiple lead tags with pipeline, stage and custom status using signed uncached reads',async()=>{
+  const signed=mountTagDialer(path=>path==='/dialer/deals'?tagResponse([701,702]):undefined);
+  await openTagDialer();chooseTags('701','702');
+  expect([...document.querySelectorAll('.rats-dialer-tag-option')].map(label=>label.textContent)).toEqual(['VICTORY NEW','но','<img src=x>']);
   expect(document.querySelector('#rats-dialer img')).toBeNull();
-  document.querySelector('.rats-dialer-tag').value='701';document.querySelector('.rats-dialer-tag').dispatchEvent(new Event('change',{bubbles:true}));
   document.querySelector('.rats-dialer-card-status').value='51';document.querySelector('.rats-dialer-card-status').dispatchEvent(new Event('change',{bubbles:true}));
   document.querySelector('.rats-dialer-load').click();await flush();
   expect(document.querySelector('.rats-dialer-candidates').textContent).toContain('Сделка по тегу');
   const request=signed.mock.calls.find(([options])=>pathOf(options).endsWith('/dialer/deals'))[0];
   const params=new URL(request.url).searchParams;
-  expect(params.get('tag_id')).toBe('701');expect(params.get('pipeline_id')).toBe('10');expect(params.get('status_id')).toBe('11');
+  expect(params.getAll('tag_ids')).toEqual(['701','702']);expect(params.get('pipeline_id')).toBe('10');expect(params.get('status_id')).toBe('11');
   expect(params.get('card_status_field_id')).toBe('501');expect(params.get('card_status_value_id')).toBe('51');
   expect(params.has('operator_id')).toBe(false);expect(request.cache).toBe(false);
+  expect(document.querySelector('.rats-dialer-tag-hint').textContent).toContain('любым');
 });
 
-it('continues a tagged page with its cursor and drops late results when the tag changes',async()=>{
+it('continues a tagged page with its cursor and drops late results when the selection changes',async()=>{
   let release;
   const signed=mountTagDialer((path,url)=>{
     if(path!=='/dialer/deals')return;
-    const tag=url.searchParams.get('tag_id');
-    if(tag==='701')return new Promise(resolve=>{release=resolve;});
-    if(url.searchParams.has('cursor'))return {ok:true,tag_id:702,items:[{...taggedCandidate,lead_name:'Следующая страница'}],has_more:false};
-    return {ok:true,tag_id:702,items:[],has_more:true,next_cursor:'6:0'};
+    const tags=url.searchParams.getAll('tag_ids');
+    if(tags.length===1)return new Promise(resolve=>{release=resolve;});
+    if(url.searchParams.has('cursor'))return tagResponse([701,702],[{...taggedCandidate,lead_name:'Следующая страница'}]);
+    return tagResponse([701,702],[],{has_more:true,next_cursor:'6:0'});
   });
-  await openTagDialer();
-  const tag=document.querySelector('.rats-dialer-tag');
-  tag.value='701';tag.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('.rats-dialer-load').click();await flush();
-  tag.value='702';tag.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('.rats-dialer-load').click();await flush();
-  release({ok:true,tag_id:701,items:[taggedCandidate],has_more:false});await flush();
+  await openTagDialer();chooseTags('701');document.querySelector('.rats-dialer-load').click();await flush();
+  chooseTags('701','702');document.querySelector('.rats-dialer-load').click();await flush();
+  release(tagResponse([701]));await flush();
   expect(document.querySelector('.rats-dialer-candidates').textContent).not.toContain('Сделка по тегу');
   expect(document.querySelector('.rats-dialer-empty').textContent).toContain('Следующие сделки');
   document.querySelector('.rats-dialer-more').click();await flush();
   expect(document.querySelector('.rats-dialer-candidates').textContent).toContain('Следующая страница');
   const next=signed.mock.calls.filter(([options])=>pathOf(options).endsWith('/dialer/deals')).at(-1)[0];
   expect(new URL(next.url).searchParams.get('cursor')).toBe('6:0');
+  expect(new URL(next.url).searchParams.getAll('tag_ids')).toEqual(['701','702']);
   document.querySelector('.rats-dialer-reset').click();await flush();
-  expect(tag.value).toBe('');expect(document.querySelector('.rats-dialer-pipeline').value).toBe('');
+  expect(document.querySelectorAll('[data-tag-remove]')).toHaveLength(0);
+  expect(document.querySelector('.rats-dialer-pipeline').value).toBe('');
   expect(document.querySelectorAll('.rats-dialer-candidate')).toHaveLength(0);
 });
 
-it('keeps a removed tag selected and displays an error instead of showing every deal',async()=>{
-  const signed=mountTagDialer(path=>{
-    if(path==='/dialer/deals')throw {status:409,responseJSON:{error:'tag_filter_changed'}};
-  });
-  await openTagDialer();
-  const tag=document.querySelector('.rats-dialer-tag');tag.value='701';tag.dispatchEvent(new Event('change',{bubbles:true}));
+it('searches names locally without losing selected tags or the displayed candidates',async()=>{
+  const signed=mountTagDialer(path=>path==='/dialer/deals'?tagResponse([701,702]):undefined);
+  await openTagDialer();chooseTags('701','702');document.querySelector('.rats-dialer-load').click();await flush();
+  document.querySelector('.rats-dialer-tag-toggle').click();
+  const requests=signed.mock.calls.length;
+  searchTags('  new  vicTORY ');
+  expect(document.querySelectorAll('.rats-dialer-tag-check')).toHaveLength(1);
+  expect(document.querySelector('.rats-dialer-tag-check').value).toBe('701');
+  expect(document.querySelectorAll('[data-tag-remove]')).toHaveLength(2);
+  expect(document.querySelectorAll('.rats-dialer-candidate')).toHaveLength(1);
+  searchTags('НО');expect(document.querySelector('.rats-dialer-tag-check').value).toBe('702');
+  searchTags('ничего нет');expect(document.querySelector('.rats-dialer-tag-options').textContent).toContain('Теги не найдены');
+  searchTags('<IMG');expect(document.querySelector('.rats-dialer-tag-option').textContent).toBe('<img src=x>');
+  expect(document.querySelector('#rats-dialer img')).toBeNull();expect(signed.mock.calls).toHaveLength(requests);
+});
+
+it('removes individual chips and clears all tags back to an unfiltered tag selection',async()=>{
+  const signed=mountTagDialer((path,url)=>path==='/dialer/deals'?tagResponse(url.searchParams.getAll('tag_ids').map(Number)):undefined);
+  await openTagDialer();chooseTags('701','702');
+  document.querySelector('[data-tag-remove="701"]').click();
+  expect(document.querySelectorAll('[data-tag-remove]')).toHaveLength(1);
+  expect(document.querySelector('.rats-dialer-tag-check[value="701"]').checked).toBe(false);
+  document.querySelector('.rats-dialer-tag-clear').click();
+  expect(document.querySelectorAll('[data-tag-remove]')).toHaveLength(0);
+  expect(document.querySelector('#rats-dialer-tag-summary').textContent).toBe('Все теги');
   document.querySelector('.rats-dialer-load').click();await flush();
-  expect(tag.value).toBe('701');expect(document.querySelectorAll('.rats-dialer-candidate')).toHaveLength(0);
+  const request=signed.mock.calls.filter(([options])=>pathOf(options).endsWith('/dialer/deals')).at(-1)[0];
+  expect(new URL(request.url).searchParams.has('tag_ids')).toBe(false);
+});
+
+it('keeps focus in the picker while selecting and returns it to the trigger on Escape',async()=>{
+  mountTagDialer();await openTagDialer();
+  document.querySelector('.rats-dialer-tag-toggle').click();
+  expect(document.activeElement.classList.contains('rats-dialer-tag-search')).toBe(true);
+  const check=document.querySelector('.rats-dialer-tag-check[value="701"]');check.focus();check.click();
+  expect(document.activeElement.value).toBe('701');
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(document.querySelector('.rats-dialer-tag-panel').hidden).toBe(true);
+  expect(document.activeElement.classList.contains('rats-dialer-tag-toggle')).toBe(true);
+  document.querySelector('.rats-dialer-tag-toggle').click();document.body.click();
+  expect(document.querySelector('.rats-dialer-tag-panel').hidden).toBe(true);
+});
+
+it('pages a large catalog locally, distinguishes duplicate names and limits selection to fifty',async()=>{
+  const catalog=Array.from({length:101},(_,index)=>({id:800+index,name:index<2?'Одинаковое имя':'Тег '+index}));
+  const signed=mountTagDialer(path=>path==='/dialer/tags'?{ok:true,tags:catalog}:undefined);
+  await openTagDialer();document.querySelector('.rats-dialer-tag-toggle').click();
+  expect(document.querySelectorAll('.rats-dialer-tag-check')).toHaveLength(50);
+  expect(document.querySelectorAll('.rats-dialer-tag-option')[0].textContent).toContain('#800');
+  const requests=signed.mock.calls.length;
+  for(let id=800;id<850;id++)document.querySelector('.rats-dialer-tag-check[value="'+id+'"]').click();
+  document.querySelector('.rats-dialer-tag-more').click();
+  expect(document.querySelectorAll('.rats-dialer-tag-check')).toHaveLength(100);
+  expect(document.querySelector('.rats-dialer-tag-check[value="850"]').disabled).toBe(true);
+  document.querySelector('[data-tag-remove="800"]').click();
+  expect(document.querySelector('.rats-dialer-tag-check[value="850"]').disabled).toBe(false);
+  searchTags('ТЕГ 100');expect(document.querySelectorAll('.rats-dialer-tag-check')).toHaveLength(1);
+  expect(document.querySelector('.rats-dialer-tag-check').value).toBe('900');
+  expect(document.querySelectorAll('[data-tag-remove]')).toHaveLength(49);
+  expect(signed.mock.calls).toHaveLength(requests);
+});
+
+it('keeps a removed tag selected and displays an error instead of showing every deal',async()=>{
+  const signed=mountTagDialer(path=>{if(path==='/dialer/deals')throw {status:409,responseJSON:{error:'tag_filter_changed'}};});
+  await openTagDialer();chooseTags('701','702');document.querySelector('.rats-dialer-load').click();await flush();
+  expect(document.querySelectorAll('[data-tag-remove]')).toHaveLength(2);
+  expect(document.querySelectorAll('.rats-dialer-candidate')).toHaveLength(0);
   expect(document.querySelector('.rats-dialer-feedback').textContent).toContain('Тег удалён');
   expect(signed.mock.calls.filter(([options])=>pathOf(options).endsWith('/dialer/deals'))).toHaveLength(1);
 });
 
 it('explains that the server needs an update when tag metadata is unavailable',async()=>{
-  mountTagDialer(path=>{if(path==='/dialer/tags')throw {status:404};});
-  await openTagDialer();
+  mountTagDialer(path=>{if(path==='/dialer/tags')throw {status:404};});await openTagDialer();
   expect(document.querySelector('.rats-dialer-load').disabled).toBe(true);
   expect(document.querySelector('.rats-dialer-feedback').textContent).toContain('Обновите сервер');
 });
 
-it('rejects a response that did not acknowledge the requested tag',async()=>{
-  mountTagDialer(path=>path==='/dialer/deals'?{ok:true,items:[taggedCandidate],has_more:false}:undefined);
-  await openTagDialer();
-  const tag=document.querySelector('.rats-dialer-tag');tag.value='701';tag.dispatchEvent(new Event('change',{bubbles:true}));
-  document.querySelector('.rats-dialer-load').click();await flush();
+it.each([{tag_id:701},{tag_ids:[701],tag_match:'any'},{tag_ids:[701,702],tag_match:'all'}])('rejects a response that did not acknowledge the full tag selection and match mode: %j',async response=>{
+  mountTagDialer(path=>path==='/dialer/deals'?{ok:true,items:[taggedCandidate],has_more:false,...response}:undefined);
+  await openTagDialer();chooseTags('701','702');document.querySelector('.rats-dialer-load').click();await flush();
   expect(document.querySelectorAll('.rats-dialer-candidate')).toHaveLength(0);
   expect(document.querySelector('.rats-dialer-feedback').textContent).toContain('Обновите сервер');
 });

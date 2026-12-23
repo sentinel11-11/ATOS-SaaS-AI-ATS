@@ -58,7 +58,8 @@ def dialer(widget, browser_agent, monkeypatch, factory):
                 return {'_embedded': {'pipelines': data['pipelines']}}
             if path == '/api/v4/leads/tags':
                 if params and 'filter[id][0]' in params:
-                    return {'_embedded': {'tags': [row for row in data['tags'] if row['id'] == params['filter[id][0]']]}}
+                    selected = {value for key, value in params.items() if key.startswith('filter[id]')}
+                    return {'_embedded': {'tags': [row for row in data['tags'] if row['id'] in selected]}}
                 offset = (int(params['page'])-1)*data['tag_page_size']
                 rows = data['tags'][offset:offset+data['tag_page_size']]
                 return {'_embedded': {'tags': rows}, '_links': {'next': {'href': 'https://untrusted.invalid/tags'}}
@@ -721,5 +722,68 @@ def test_tag_filter_keeps_the_existing_active_queue(tag_data):
     current = batch(tag_data, start=True)
     call_id = advance(tag_data, current)['current_call']['call_id']
     assert request(tag_data, 'get', '/deals?pipeline_id=20&status_id=21&tag_id=701')['items']
+    retained = request(tag_data, 'get')['batch']
+    assert retained['current_call']['call_id'] == call_id and len(retained['items']) == 3
+
+
+def test_multiple_tags_match_any_and_paginate_without_duplicate_leads(tag_data):
+    tag_data['leads'][2005]['_embedded']['tags'].append({'id': 702})
+    query = '/deals?pipeline_id=10&status_id=11&tag_ids=702&tag_ids=701&tag_ids=702&limit=2'
+    seen, cursor, page = [], None, 1
+    while True:
+        result = request(tag_data, 'get', query+(f'&cursor={cursor}&page={page}' if cursor else ''))
+        assert result['tag_ids'] == [701, 702] and result['tag_match'] == 'any'
+        seen.extend(row['lead_id'] for row in result['items'])
+        cursor = result['next_cursor']
+        if not cursor:
+            break
+        page += 1
+    assert seen == [2005, 2004, 2003, 2002, 2001]
+    checks = [params for path, params in tag_data['reads'] if path.endswith('/tags')]
+    assert len(checks) == 3 and all(params == {'filter[id][0]': 701, 'filter[id][1]': 702, 'limit': 2} for params in checks)
+
+
+def test_multiple_tags_combine_with_owner_and_custom_status_even_if_crm_ignores_filters(tag_data):
+    tag_data['data']['ignore_filters'] = True
+    tag_data['leads'][2005]['responsible_user_id'] = 9999
+    result = request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_ids=701&tag_ids=702'
+                     '&card_status_field_id=501&card_status_value_id=51')
+    assert [row['lead_id'] for row in result['items']] == [2003, 2001]
+
+
+def test_multiple_tags_accept_legacy_single_id_and_keep_legacy_response(tag_data):
+    result = request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_id=701&tag_ids=703')
+    assert result['tag_id'] == 701 and result['tag_ids'] == [701, 703]
+    assert [row['lead_id'] for row in result['items']] == [2005, 2003, 2001]
+
+
+def test_any_removed_tag_rejects_the_whole_selection_before_loading_leads(tag_data):
+    result = request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_ids=701&tag_ids=9999', expected=409)
+    assert result['error'] == 'tag_filter_changed'
+    assert not any(path == '/api/v4/leads' for path, _ in tag_data['reads'])
+
+
+@pytest.mark.parametrize('query', ['tag_ids=0', 'tag_ids=-1', 'tag_ids=oops', 'tag_ids=',
+                                  '&'.join(f'tag_ids={index}' for index in range(1, 52)),
+                                  'tag_id=999&'+'&'.join(f'tag_ids={index}' for index in range(1, 51))])
+def test_multiple_tag_limits_and_positive_ids_are_validated_before_crm(tag_data, query):
+    request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&'+query, expected=422)
+    assert not tag_data['reads']
+
+
+def test_fifty_selected_tags_use_one_metadata_request(tag_data):
+    tag_data['data']['tags'] = [{'id': index, 'name': f'Tag {index}'} for index in range(800, 850)]
+    tag_data['leads'][2001]['_embedded']['tags'] = [{'id': 800}]
+    query = '&'.join(f'tag_ids={index}' for index in range(800, 850))
+    result = request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&'+query)
+    assert [row['lead_id'] for row in result['items']] == [2001]
+    assert result['tag_ids'] == list(range(800, 850))
+    assert len([path for path, _ in tag_data['reads'] if path.endswith('/tags')]) == 1
+
+
+def test_multiple_tag_selection_keeps_the_current_call_and_queue(tag_data):
+    current = batch(tag_data, start=True)
+    call_id = advance(tag_data, current)['current_call']['call_id']
+    request(tag_data, 'get', '/deals?pipeline_id=10&status_id=11&tag_ids=701&tag_ids=702')
     retained = request(tag_data, 'get')['batch']
     assert retained['current_call']['call_id'] == call_id and len(retained['items']) == 3

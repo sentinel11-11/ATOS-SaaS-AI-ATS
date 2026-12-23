@@ -94,15 +94,16 @@ def widget(widget_base, factory, request, monkeypatch):
         leads = {101+i: {"id": 101+i, "name": f"Native deal {i+1}", "responsible_user_id": 7654321,
                         "custom_fields_values": [{"field_id": 501, "values": [{"enum_id": 51, "value": "ндз1"}]}],
                         "pipeline_id": 10, "status_id": 11, "_embedded": {"contacts": [{"id": 123+i, "is_main": True}],
-                            "tags": [{"id": 701 if i < 2 else 702}]}}
+                            "tags": [{"id": 701 if i == 0 else 703 if i == 1 else 702}]}}
                  for i in range(3)}
         status_field = {"id": 501, "name": "СТАТУС", "type": "select", "enums": [{"id": 51, "value": "ндз1"}]}
 
         class CRM(base_crm):
             def read(self, path, params=None):
                 if path == "/api/v4/leads/tags":
-                    tags = [{"id": 701, "name": "VICTORY NEW"}, {"id": 702, "name": "Other tag"}]
-                    return {"_embedded": {"tags": [row for row in tags if not params.get("filter[id][0]") or row["id"] == params["filter[id][0]"]]}}
+                    tags = [{"id": 701, "name": "VICTORY NEW"}, {"id": 702, "name": "Other tag"}, {"id": 703, "name": "КНАМ-ЗВОНКИ"}]
+                    selected = {value for key, value in (params or {}).items() if key.startswith("filter[id]")}
+                    return {"_embedded": {"tags": [row for row in tags if not selected or row["id"] in selected]}}
                 if path == "/api/v4/leads/custom_fields":
                     return {"_embedded": {"custom_fields": [status_field]}}
                 if path == "/api/v4/leads/custom_fields/501":

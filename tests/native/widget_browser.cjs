@@ -108,7 +108,9 @@ server.on('upgrade',(req,socket,head)=>{
       await page.locator('.rats-agent-dialer').click();
       await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===2);
       await page.locator('.rats-dialer-card-status').selectOption('51');
-      await page.locator('.rats-dialer-tag').selectOption('701');
+      await page.locator('.rats-dialer-tag-toggle').click();
+      await page.locator('.rats-dialer-tag-check[value="701"]').check();
+      await page.locator('.rats-dialer-tag-check[value="703"]').check();
       await page.locator('.rats-dialer-load').click();
       await page.locator('.rats-dialer-candidate').first().waitFor();
       await page.locator('.rats-dialer-all').click();

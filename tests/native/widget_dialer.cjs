@@ -4,6 +4,14 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'../..');
+async function chooseTags(page,ids){
+ if(await page.locator('.rats-dialer-tag-toggle').getAttribute('aria-expanded')==='false')await page.locator('.rats-dialer-tag-toggle').click();
+ await page.locator('.rats-dialer-tag-search').fill('');
+ const selected=await page.locator('[data-tag-remove]').evaluateAll(buttons=>buttons.map(button=>button.getAttribute('data-tag-remove')));
+ for(const id of selected)if(!ids.includes(id))await page.locator('[data-tag-remove="'+id+'"]').click();
+ for(const id of ids)await page.locator('.rats-dialer-tag-check[value="'+id+'"]').check();
+}
+
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(fs.existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),headless:true,args:['--no-sandbox','--autoplay-policy=document-user-activation-required']});
  try{
@@ -41,7 +49,7 @@ const root=path.resolve(__dirname,'../..');
    function request(options){
     const pending=Promise.resolve().then(()=>{
      const url=new URL(options.url),p=url.pathname.replace('/api/v1/amo/widget/v2','');
-     const method=options.type||options.method||'GET';f.requests.push({path:p,method,cache:options.cache,query:Object.fromEntries(url.searchParams)});let body={};try{body=JSON.parse(options.data||'{}');}catch{}
+     const method=options.type||options.method||'GET';f.requests.push({path:p,method,cache:options.cache,query:{...Object.fromEntries(url.searchParams),tag_ids:url.searchParams.getAll('tag_ids')}});let body={};try{body=JSON.parse(options.data||'{}');}catch{}
      if(p==='/me')return {operator_id:'operator',amo_user_id:7654321,operator_name:'Оператор',status:f.active&&!['ended','failed'].includes(f.active.state)?'busy':'free',browser_available:true};
      if(p==='/agent/lease'){f.agent=body.session_id;return {ok:true};}
      if(p==='/webrtc/config')return {ready:true,wss_url:'wss://ats.example.invalid/ws',sip_uri:'sip:manager@ats.example.invalid',sip_password:'fixture'};
@@ -61,9 +69,9 @@ const root=path.resolve(__dirname,'../..');
       const field=url.searchParams.get('card_status_field_id'),value=url.searchParams.get('card_status_value_id');
       if(field==='501'&&value)items=items.filter(row=>(row.lead_id%2?51:52)===Number(value));
       if(field==='502'&&value)items=items.filter(row=>row.lead_id%5===1);
-      const tag=url.searchParams.get('tag_id');
-      if(tag)items=items.filter(row=>(row.lead_id%2?701:702)===Number(tag));
-      const result={ok:true,items,has_more:false,tag_id:tag?Number(tag):null};return f.holdDeals?new Promise(resolve=>{f.resolveDeals=()=>resolve(result);}):result;
+      const tags=url.searchParams.getAll('tag_ids').map(Number);
+      if(tags.length)items=items.filter(row=>tags.includes(row.lead_id%2?701:702));
+      const result={ok:true,items,has_more:false,tag_ids:tags.sort(),tag_match:'any'};return f.holdDeals?new Promise(resolve=>{f.resolveDeals=()=>resolve(result);}):result;
      }
      if(p==='/dialer'&&method==='POST'){
       if(!f.batch||['completed','stopped'].includes(f.batch.state))f.batch={id:'batch',operator_id:'operator',amo_user_id:7654321,state:'draft',session_id:null,items:[],reason:'',delay_seconds:body.delay_seconds||0,lastEndedAt:0};
@@ -148,23 +156,31 @@ const root=path.resolve(__dirname,'../..');
   fs.mkdirSync(path.join(root,'artifacts'),{recursive:true});
   await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'artifacts/widget-561-compact-empty.png')});
   assert.equal(await page.locator('.rats-dialer-status-field').inputValue(),'501');
-  assert.equal(await page.locator('.rats-dialer-tag').inputValue(),'');
-  await page.locator('.rats-dialer-tag').selectOption('701');
+  assert.equal((await page.locator('.rats-dialer-tag-toggle').boundingBox()).width,(await page.locator('.rats-dialer-tag-field').boundingBox()).width);
+  assert.equal(await page.locator('[data-tag-remove]').count(),0);
+  await chooseTags(page,['701','703']);
+  await page.locator('.rats-dialer-tag-search').fill('victory');
+  assert.equal(await page.locator('.rats-dialer-tag-check').count(),1);
+  assert.equal(await page.locator('[data-tag-remove]').count(),2);
+  assert.ok((await page.locator('[data-tag-remove]').first().boundingBox()).height<=28);
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5110-search.png')});
+  await page.locator('.rats-dialer-tag-search').press('Escape');
+  assert.equal(await page.locator('.rats-dialer-tag-panel').isVisible(),false);
   await page.locator('.rats-dialer-load').click();
   await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===3);
-  assert.equal(await page.evaluate(()=>fixture.requests.filter(row=>row.path==='/dialer/deals').at(-1).query.tag_id),'701');
-  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5100-tags.png')});
+  assert.deepEqual(await page.evaluate(()=>fixture.requests.filter(row=>row.path==='/dialer/deals').at(-1).query.tag_ids),['701','703']);
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5110-selected.png')});
   await page.evaluate(()=>{fixture.holdDeals=true;fixture.resolveDeals=null;});
   await page.locator('.rats-dialer-load').click();
   await page.waitForFunction(()=>typeof fixture.resolveDeals==='function');
-  await page.locator('.rats-dialer-tag').selectOption('702');
+  await chooseTags(page,['702']);
   await page.evaluate(()=>fixture.holdDeals=false);
   await page.locator('.rats-dialer-load').click();
   await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===2);
   await page.evaluate(()=>fixture.resolveDeals());await page.waitForTimeout(100);
   assert.equal(await page.locator('.rats-dialer-candidate').count(),2,'Late results for a previous tag must not replace the current selection');
   await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5100-tags.png')});
-  await page.locator('.rats-dialer-tag').selectOption('');
+  await chooseTags(page,[]);
   await page.locator('.rats-dialer-card-status').selectOption('51');
   await page.locator('.rats-dialer-load').click();
   await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===3);
@@ -330,11 +346,15 @@ const root=path.resolve(__dirname,'../..');
   await page.evaluate(()=>{widget.callbacks.destroy();document.querySelector('main').innerHTML='<h1>Другая сделка</h1>';history.pushState({},'','/leads/detail/999');});
   assert.equal(await page.locator('#rats-dialer:visible').count(),1);
   // Full body replacement must reattach the same workspace and restore filters.
+  await chooseTags(page,['701','703']);
   await page.evaluate(()=>{document.body.innerHTML='<main><h1>Список сделок</h1></main>';history.pushState({},'','/leads/list/');});
   await page.waitForFunction(()=>document.querySelector('.rats-dialer-pipeline')?.options.length===3);
   assert.equal(await page.locator('.rats-dialer-pipeline').inputValue(),'20');
   assert.equal(await page.locator('.rats-dialer-stage').inputValue(),'21');
-  assert.equal(await page.locator('.rats-dialer-candidate').count(),3);
+  assert.equal(await page.locator('[data-tag-remove]').count(),2);
+  await chooseTags(page,[]);
+  await page.locator('.rats-dialer-load').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.rats-dialer-candidate').length===3);
   assert.equal(await page.locator('.rats-dialer-card-status').inputValue(),'52');
   assert.equal(await page.locator('.rats-dialer-delay').inputValue(),'0');
   await page.waitForFunction(()=>document.querySelector('.rats-agent-current-state')?.textContent==='Разговор');
@@ -367,8 +387,17 @@ const root=path.resolve(__dirname,'../..');
   await page.setViewportSize({width:390,height:700});
   const bounds=await page.locator('#rats-browser-agent').boundingBox();
   assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=390&&bounds.y+bounds.height<=700);
-  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5100-mobile.png')});
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5110-mobile.png')});
   assert.equal(await page.locator('.rats-dialer-new').isVisible(),true);
+  await page.locator('.rats-dialer-picker').click();
+  await chooseTags(page,['701','703']);
+  await page.locator('.rats-dialer-tag-search').fill('КНАМ');
+  assert.equal(await page.locator('.rats-dialer-tag-check').count(),1);
+  const pickerBounds=await page.locator('#rats-browser-agent').boundingBox();
+  assert.ok(pickerBounds.x>=0&&pickerBounds.y>=0&&pickerBounds.x+pickerBounds.width<=390&&pickerBounds.y+pickerBounds.height<=700);
+  await page.locator('#rats-browser-agent').screenshot({path:path.join(root,'.runtime/widget-5110-mobile-picker.png')});
+  await page.locator('.rats-dialer-tag-search').press('Escape');
+  await page.locator('.rats-dialer-picker').click();
   await page.locator('.rats-dialer-delay').fill('3601');
   await page.locator('.rats-dialer-delay-apply').click();
   await page.waitForFunction(()=>document.querySelector('.rats-dialer-feedback').textContent.includes('от 0 до 3600'));
