@@ -206,6 +206,11 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
             output.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
             output.writeframes(array("h", (int(12000 * math.sin(2 * math.pi * 1700 * i / 48000))
                                           for i in range(48000))).tobytes())
+    shadow = widget["bulk"] and widget["amd"]
+    if shadow:
+        (tmp_path / "amd2").mkdir()
+        monkeypatch.setenv("ATS_AMI_AMD2_ENABLED", "true")
+        monkeypatch.setenv("ATS_ASTERISK_RECORDINGS_DIR", str(tmp_path))
     if widget["amd"]:
         for key, value in {"ATS_AMI_AMD_ENABLED": "true", "ATS_AMI_AMD_TOTAL_ANALYSIS_MS": "5000",
                            "ATS_AMI_AMD_GREETING_MS": "10000", "ATS_AMI_AMD_MAX_WORD_MS": "10000"}.items():
@@ -271,6 +276,8 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
         deadline = time.monotonic() + 75
         return_started, return_poll_at = False, 0
         while process.poll() is None and time.monotonic() < deadline:
+            if shadow:
+                (tmp_path / "amd2" / f".ready-{widget['tenant_id']}").touch()
             worker.schedule()
             worker.telephony()
             worker.call_control()
@@ -368,6 +375,20 @@ def test_shipped_widget_real_webrtc_bridge_and_hangup(factory, widget, native_as
                 print("server recording tone fractions", index, fractions)
                 assert fractions[1700] > .01, fractions  # Operator captured on both calls.
                 customer, other = (500, 1000) if checked.phone == "+79990000101" else (1000, 500)
+                if shadow:
+                    for side, expected, excluded in (("rx", customer, 1700), ("tx", 1700, customer)):
+                        split = f"/var/spool/asterisk/monitor/ats-beta/amd2/{checked.id}.{side}.wav"
+                        clip = subprocess.check_output(["docker", "exec", native_asterisk, "cat", split])
+                        with wave.open(io.BytesIO(clip), "rb") as track:
+                            signal = array("h", track.readframes(track.getnframes()))
+                        for hz in (expected, excluded):
+                            coefficient = 2 * math.cos(2 * math.pi * hz / 8000)
+                            a = b = 0
+                            for sample in signal:
+                                a, b = sample + coefficient*a - b, a
+                            share = 2*(a*a + b*b - coefficient*a*b) / (len(signal)*sum(x*x for x in signal))
+                            print("split track", index, side, hz, share)
+                            assert (share > .01 if hz == expected else share < .01)
                 silent = checked.phone == "+79990000101" and widget["silent_customer"]
                 assert (fractions[customer] < .01 if silent else fractions[customer] > .07), fractions
                 assert fractions[other] < .01, fractions  # No audio leaks from the previous call.

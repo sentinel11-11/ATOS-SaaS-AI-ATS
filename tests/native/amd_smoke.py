@@ -22,12 +22,17 @@ native_asterisk = native_asterisk_fixture
     ("amd_unsure", "NOTSURE"), ("amd_hangup", "HANGUP"), ("amd_missing", "UNAVAILABLE"),
     ("amd_silent", "MACHINE"), ("amd_parallel", "NOTSURE"), ("amd_spy_missing", "UNKNOWN"),
     ("amd_originate_missing", "UNAVAILABLE")], indirect=["native_asterisk"])
-def test_real_amd_observes_customer_and_preserves_original_call(factory, callback, native_asterisk, status, monkeypatch, request):
+def test_real_amd_observes_customer_and_preserves_original_call(factory, callback, native_asterisk, status, monkeypatch, request, tmp_path):
     mode = request.node.callspec.params["native_asterisk"]
     values = {"ATS_AMI_AMD_ENABLED": "true", "ATS_AMI_AMD_GREETING_MS": "1000",
         "ATS_AMI_AMD_AFTER_GREETING_SILENCE_MS": "350", "ATS_AMI_AMD_TOTAL_ANALYSIS_MS": "1500",
         "ATS_AMI_AMD_INITIAL_SILENCE_MS": "1000", "ATS_AMI_AMD_MIN_WORD_MS": "50",
         "ATS_AMI_AMD_MAX_WORDS": "50", "ATS_AMI_RECORD_CALLS": "false" if status in {"NOTSURE", "UNAVAILABLE"} else "true"}
+    shadow = mode in {"amd_human", "amd_silent", "amd_unsure", "amd_machine"}
+    if shadow:
+        (tmp_path / "amd2").mkdir()
+        (tmp_path / "amd2" / f".ready-{callback['tenant_id']}").touch()
+        values.update(ATS_AMI_AMD2_ENABLED="true", ATS_ASTERISK_RECORDINGS_DIR=str(tmp_path))
     if mode == "amd_parallel":
         values.update(ATS_AMI_AMD_GREETING_MS="10000", ATS_AMI_AMD_TOTAL_ANALYSIS_MS="5000",
                       ATS_AMI_AMD_INITIAL_SILENCE_MS="5000", ATS_AMI_AMD_MAX_WORD_MS="10000")
@@ -76,7 +81,34 @@ def test_real_amd_observes_customer_and_preserves_original_call(factory, callbac
             break
         time.sleep(.05)
     assert remaining == [], remaining
-    path = f"/var/spool/asterisk/monitor/ats-beta/{ident}.wav"
+    base = "/var/spool/asterisk/monitor/ats-beta"
+    for side in ("rx", "tx"):
+        split = f"{base}/amd2/{ident}.{side}.wav"
+        if shadow and mode != "amd_unsure":
+            clip = subprocess.check_output(["docker", "exec", native_asterisk, "cat", split])
+            assert clip.startswith(b"RIFF") and len(clip) > 1000
+            (tmp_path / "amd2" / f"{ident}.{side}.wav").write_bytes(clip)
+        else:
+            assert subprocess.run(["docker", "exec", native_asterisk, "test", "!", "-e", split]).returncode == 0
+    if shadow and mode != "amd_unsure":
+        import os
+
+        from ats.amd2_worker import tick
+
+        for file in (tmp_path / "amd2").glob("*.wav"):
+            os.utime(file, (time.time()-30, time.time()-30))
+        assert tick(factory, settings()) == 1
+        with factory() as db:
+            detection = db.get(AnswerDetection, UUID(ident))
+            assert detection.status == status
+            analysis = detection.parameters["amd2"]
+            assert analysis["label"] in ("human", "robot", "unknown")
+            if mode == "amd_silent":
+                assert detection.status == "MACHINE" and analysis["label"] == "unknown"
+                assert analysis["customer_ms"] == 0
+                print("silent fixture", detection.status, analysis)
+        assert not list((tmp_path / "amd2").glob("*.wav"))
+    path = f"{base}/{ident}.wav"
     if status not in {"NOTSURE", "UNAVAILABLE"} and mode != "amd_spy_missing":
         recording = subprocess.check_output(["docker", "exec", native_asterisk, "cat", path])
         assert recording.startswith(b"RIFF") and len(recording) > 1000

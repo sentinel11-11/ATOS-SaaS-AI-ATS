@@ -9,7 +9,7 @@ import base64
 import binascii
 import io
 from datetime import date, datetime, time, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -36,6 +36,8 @@ from sqlalchemy.orm import aliased
 
 from ats import api_calls
 from ats.amd import answer_type as amd_answer_type
+from ats.amd2_quality import comparison
+from ats.call_visibility import attempt_visible
 from ats.db import session
 from ats.domain import ACTIVE, DIAL_STATUSES, EVIDENCE_REQUIRED, Problem
 from ats.models import (
@@ -72,6 +74,16 @@ router = APIRouter(prefix="/api/v2", tags=["legacy interface: journal and report
 _SUCCESS = {"completed", "done_ok", "operator_ok", "done_agent", "answered"}
 _MISSED = {"missed", "failed", "busy", "no_answer", "not_available", "canceled", "cancelled"}
 _LIVE_INBOUND = {"ringing", "answered", "accepted", "connected"}
+
+
+_SHADOW_FIELDS = ("amd2_capture", "amd2_label", "amd2_reason", "amd2_version", "amd_operator", "amd_verified")
+
+
+def _shadow_columns():
+    params = AnswerDetection.parameters
+    for key in _SHADOW_FIELDS:
+        value = params["amd2"][key[5:]] if key in {"amd2_label", "amd2_reason", "amd2_version"} else params[key]
+        yield func.coalesce(value.as_string(), "").label(key)
 
 
 def legacy_calls_query(p):
@@ -144,6 +156,7 @@ def legacy_calls_query(p):
             func.coalesce(AnswerDetection.cause, "").label("amd_cause"),
             AnswerDetection.started_at.label("amd_started_at"),
             AnswerDetection.finished_at.label("amd_finished_at"),
+            *_shadow_columns(),
         )
         .join(
             CampaignItem,
@@ -195,7 +208,7 @@ def legacy_calls_query(p):
                  (InboundCall.status.in_(_MISSED), False), else_=None),
             InboundCallback.answered_at.is_not(None),
             literal(""),
-            literal(""), literal(""), literal(None), literal(None),
+            literal(""), literal(""), literal(None), literal(None), *(literal("") for _ in _SHADOW_FIELDS),
         )
         .outerjoin(
             Contact,
@@ -237,7 +250,7 @@ def legacy_calls_query(p):
              (HistoricalCall.status.in_(_MISSED), False), else_=cast(literal(None), Boolean)),
         literal(False),
         literal(""),
-        literal(""), literal(""), literal(None), literal(None),
+        literal(""), literal(""), literal(None), literal(None), *(literal("") for _ in _SHADOW_FIELDS),
     ).where(HistoricalCall.tenant_id == p.tenant_id, ~HistoricalCall.hidden_from_journal)
     rows = union_all(current, incoming, historical).subquery("legacy_calls")
     if p.role != "admin":
@@ -274,12 +287,31 @@ def _answer_type(rows):
 def filtered_calls(
     rows, p, *, only_campaigns=False, status="", campaign_id=None, scope="all", direction="",
     result_filter="", number="", pool_number="", operator_id=None, q="", route="",
-    from_date=None, to_date=None, db=None, recording_state="", answer_type="",
+    from_date=None, to_date=None, db=None, recording_state="", answer_type="", amd2_filter="",
 ):
     """The same predicates serve the journal, full exports and analytics."""
     query = select(rows)
     if answer_type:
         query = query.where(_answer_type(rows) == answer_type)
+    if amd2_filter:
+        c = rows.c
+        query = query.where(c.source == "attempt", c.network_answered.is_(True),
+                            c.status.in_(("completed", "failed")))
+        if amd2_filter == "missing":
+            query = query.where(c.amd2_capture != "", c.amd2_label == "")
+        else:
+            query = query.where(c.amd2_label != "")
+            if amd2_filter == "disagree":
+                classic = case((c.amd_status == "HUMAN", "human"), (c.amd_status == "MACHINE", "robot"),
+                               else_="unknown")
+                query = query.where(classic != c.amd2_label)
+            elif amd2_filter == "unreviewed":
+                query = query.where((c.amd_verified if p.role == "admin" else c.amd_operator) == "")
+            elif amd2_filter == "audio":
+                query = query.where(c.amd2_reason.in_(("silence", "operator_only", "customer_only",
+                    "no_customer_signal", "tone", "busy_tone", "ringback")))
+            elif amd2_filter in {"human", "robot", "unknown"}:
+                query = query.where(c.amd2_label == amd2_filter)
     if only_campaigns:
         query = query.where(rows.c.campaign_id != "")
     if status:
@@ -368,6 +400,7 @@ class CallsFilter(BaseModel):
     route: str = Field("", max_length=32)
     q: str = Field("", max_length=120)
     recording_state: str = Field("", pattern=r"^(|available|missing)$")
+    amd2_filter: Literal["", "analyzed", "unreviewed", "disagree", "audio", "missing", "human", "robot", "unknown"] = ""
     answer_type: str = Field("", pattern=r"^(|human|robot|unknown|not_checked|checking)$")
     from_date: str | None = Field(None, alias="from")
     to_date: str | None = Field(None, alias="to")
@@ -488,6 +521,40 @@ def clear_journal(p=Depends(admin), db=Depends(session)):
             "attempts": attempts, "inbound": incoming, "historical": historical}
 
 
+class AmdReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: Literal["human", "robot", "silence", "ringback", "one_way", "unknown", ""]
+
+
+@router.post("/calls/{call_id}/amd-review")
+def review_amd(call_id: UUID, data: AmdReview, p=Depends(principal), db=Depends(session)):
+    if p.role not in {"admin", "operator"}:
+        raise Problem(403, "forbidden")
+    # Same ownership as a journal read. The actor cannot pick the verification tier.
+    db.scalar(select(Tenant.id).where(Tenant.id == p.tenant_id).with_for_update())
+    attempt = db.scalar(select(Attempt).where(
+        Attempt.id == call_id, Attempt.tenant_id == p.tenant_id,
+        ~Attempt.hidden_from_journal, attempt_visible(p)).with_for_update())
+    if not attempt:
+        raise Problem(404, "not_found")
+    detection = db.get(AnswerDetection, call_id, with_for_update=True)
+    if not detection or detection.tenant_id != p.tenant_id:
+        raise Problem(404, "not_found")
+    if attempt.status not in {"completed", "failed"} or not attempt.ended_at:
+        raise Problem(409, "call_not_finished")
+    customer_answered = db.scalar(select(CallLeg.id).where(
+        CallLeg.attempt_id == call_id, CallLeg.tenant_id == p.tenant_id, CallLeg.role == "customer",
+        or_(CallLeg.answered_at.is_not(None), CallLeg.dial_status == "ANSWER", CallLeg.entered_bridge_at.is_not(None))))
+    if not (customer_answered or detection.started_at or attempt.bridged_at or
+            (attempt.call_flow not in {"mobile_callback", "browser_callback"} and attempt.answered_at)):
+        raise Problem(409, "customer_not_answered")
+    key = "amd_verified" if p.role == "admin" else "amd_operator"
+    detection.parameters = {**detection.parameters, key: data.label}
+    audit(db, p, f"{key}.{data.label or 'cleared'}", call_id)
+    db.commit()
+    return {"ok": True, key: data.label}
+
+
 @router.get("/calls/{call_id}/timeline")
 def timeline(call_id: UUID, p=Depends(principal), db=Depends(session)):
     rows = legacy_calls_query(p)
@@ -498,6 +565,12 @@ def timeline(call_id: UUID, p=Depends(principal), db=Depends(session)):
     repo = TenantRepository(db, p.tenant_id)
     events = []
     if call["source"] == "attempt":
+        observation = db.get(AnswerDetection, call_id)
+        if observation and observation.tenant_id == p.tenant_id:
+            if call["status"] in {"completed", "failed"} and call["ended_at"] and call["network_answered"]:
+                call["amd_review_key"] = "amd_verified" if p.role == "admin" else "amd_operator"
+            if "amd2" in observation.parameters:
+                call["amd2"] = observation.parameters["amd2"]
         for event in db.scalars(
             repo.query(CallEvent).where(CallEvent.attempt_id == call_id)
             .order_by(CallEvent.created_at, CallEvent.id).limit(2000)
@@ -1063,6 +1136,7 @@ def analytics(
         ).all()],
         "by_result": [dict(row._mapping) for row in result_rows],
         "by_number": number_rows,
+        "amd2_quality": comparison(db, period),
         "best_number": best_number,
         "pool_summary": {"numbers": len(number_rows), "outgoing_attempts": pool_attempts,
                          "network_answers": pool_answers, "operator_connections": pool_connections,
@@ -1106,6 +1180,10 @@ def export_analytics(
         ("Номера пула", ["number", "outgoing_attempts", "network_answers", "answer_rate", "operator_connections", "connection_rate", "no_answers", "unknown_outcomes", "incoming", "missed", "eligible_for_best", "is_best", "amd_checked", "amd_humans", "amd_robots", "amd_unknown", "amd_checking", "amd_robot_share", "amd_coverage", "amd_eligible"], report["by_number"]),
         ("Нагрузка по часам", ["weekday", "hour", "calls", "incoming", "outgoing", "successful", "missed"], report["by_hour"]),
     ]
+    quality = report["amd2_quality"]
+    if quality["requested"] or quality["offline"]:
+        sections.append(("Сравнение AMD", ["model", "paired", "correct", "missed_human", "false_human",
+                                           "abstained", "coverage", "accuracy"], quality["models"]))
     if request.url.path.endswith(".xlsx"):
         sheets = [(title, headers, [[item.get(key, "") for key in headers] for item in items])
                   for title, headers, items in sections]
@@ -1128,11 +1206,16 @@ def export_analytics(
                     headers={"Content-Disposition": 'attachment; filename="analytics.csv"'})
 
 
+class CallsExportFilter(CallsFilter):
+    include_amd2: bool = False
+
+
 @router.get("/export/calls.csv")
 @router.get("/export/calls.xlsx")
-def export_calls(request: Request, data: Annotated[CallsFilter, Query()], p=Depends(principal), db=Depends(session)):
+def export_calls(request: Request, data: Annotated[CallsExportFilter, Query()], p=Depends(principal), db=Depends(session)):
     rows = legacy_calls_query(p)
-    filters = data.model_dump(exclude={"limit", "offset"})
+    extra = _SHADOW_FIELDS if data.include_amd2 else ()
+    filters = data.model_dump(exclude={"limit", "offset", "include_amd2"})
     query = filtered_calls(rows, p, db=db, **filters)
     count = db.scalar(select(func.count()).select_from(query.subquery()))
     if count > 100000:
@@ -1140,12 +1223,12 @@ def export_calls(request: Request, data: Annotated[CallsFilter, Query()], p=Depe
     query = query.order_by(rows.c.started_at.desc(), rows.c.id)
     headers = ["id", "started_at", "ended_at", "name", "phone", "caller_id", "campaign_id",
                "direction", "result", "detail", "duration_sec", "recording", "operator_name",
-               "outcome", "network_answered", "operator_connected", "answer_type", "amd_status", "amd_cause", "amd_started_at", "amd_finished_at"]
+               "outcome", "network_answered", "operator_connected", "answer_type", "amd_status", "amd_cause", "amd_started_at", "amd_finished_at", *extra]
     values = ([str(r.id), r.started_at, r.ended_at or "", r.contact_name, r.contact_phone, r.caller_id,
                r.campaign_id or 0, r.direction, r.result, r.detail, int(r.duration_sec or 0), r.recording, r.operator_name,
                "reached" if r.network_answered is True else "not_reached" if r.network_answered is False else "unknown",
                r.network_answered, r.operator_connected, amd_answer_type(r.amd_status, r.status in {"completed", "failed"}), r.amd_status, r.amd_cause,
-               r.amd_started_at or "", r.amd_finished_at or ""]
+               r.amd_started_at or "", r.amd_finished_at or "", *(getattr(r, key) for key in extra)]
               for r in db.execute(query.execution_options(yield_per=1000)))
     excel = request.url.path.endswith(".xlsx")
     content = xlsx_document([("Журнал звонков", headers, values)]) if excel else csv_document(headers, values)

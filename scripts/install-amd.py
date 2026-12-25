@@ -56,11 +56,15 @@ def install(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dialplan-file", type=Path, default=Path("/etc/asterisk/extensions-ats-beta.conf"))
+    parser.add_argument("--check", action="store_true", help="Check dialplan compatibility and Asterisk without writing files")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run as root using /opt/ats-beta/.venv/bin/python")
     try:
-        contents(args.dialplan_file.read_bytes())
+        if args.dialplan_file.is_symlink() or not args.dialplan_file.is_file():
+            raise callback.InstallationError("Select an existing regular beta dialplan")
+        original = args.dialplan_file.read_bytes()
+        updated = contents(original)
         state = subprocess.run(["asterisk", "-rx", "core show channels count"], capture_output=True, text=True, timeout=10)
         count = re.search(r"^(\d+) active channels\s*$", state.stdout, re.M)
         if state.returncode or not count or count[1] != "0":
@@ -70,6 +74,10 @@ def main():
                                     capture_output=True, text=True, timeout=10)
             if result.returncode or f"'{app}'" not in result.stdout or "[Syntax]" not in result.stdout:
                 raise callback.InstallationError(f"Asterisk application {app} must be loaded")
+        if args.check:
+            print("Asterisk applications ready. No files changed.")
+            print("Dialplan update required." if original != updated else "Dialplan file already current.")
+            return
         callback.install_audio()
         backup = install(args.dialplan_file)
         print("AMD hooks installed. AMD remains controlled by the tenant setting; no calls were placed.")

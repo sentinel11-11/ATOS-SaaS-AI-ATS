@@ -20,6 +20,14 @@ export default function AmdSettings({ value, onChange }) {
     <h3 className="text-sm font-bold text-white">Определение ответа робота — Asterisk AMD</h3>
     <label className="text-xs text-white flex items-center gap-2"><input type="checkbox" checked={!!value.amd_enabled} onChange={(event) => onChange('amd_enabled', event.target.checked)} />Проверять ответ клиента через AMD</label>
     <p className="text-xs text-muted">После установки параллельного AMD-диалплана проверка идёт в фоне до {Number(value.amd_total_analysis_ms ?? 5000) / 1000} с, без ожидания перед разговором. Анализируется только голос клиента. Результат вероятностный; звонки не сбрасываются автоматически.</p>
+    <label className="text-xs text-white flex items-center gap-2">
+      <input type="checkbox" checked={!!value.amd2_enabled}
+        disabled={!value.amd2_enabled && (!value.amd_enabled || value.record_calls === false)}
+        onChange={event => onChange('amd2_enabled', event.target.checked)} />
+      AMD 2.0 · сравнивать оценки после звонка
+    </label>
+    <p className="text-xs text-muted">Для звонков через браузер и обратных звонков на мобильный. Нужны запись звонков, Asterisk AMD, диалплан версии 8 и локальная служба анализа. Две временные дорожки удаляются после обработки. Результат не управляет звонками.</p>
+    {value.amd2_enabled && (!value.amd_enabled || value.record_calls === false) && <p className="text-xs text-warn">Сбор приостановлен до включения AMD и записи.</p>}
     {fields(basic)}
     <details className="text-xs text-muted"><summary className="cursor-pointer">Расширенные параметры AMD</summary><div className="mt-3">{fields(advanced)}</div></details>
   </div>;

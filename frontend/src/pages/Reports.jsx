@@ -14,6 +14,7 @@ import { api } from '../api';
 import { useAutoCallFilters, useCallData } from '../useCallData';
 import CallFilterFields, { callFilterParams, initialCallFilters } from '../components/CallFilterFields';
 import ExportMenu from '../components/ExportMenu';
+import { AmdQuality } from '../components/AmdShadow';
 import PoolAmdTable from '../components/PoolAmdTable';
 import AdaptiveTable from '../components/AdaptiveTable';
 
@@ -194,8 +195,8 @@ function NumberReport({ report }) {
       <Kpi label="Ответы сети по пулу (ASR)" value={`${number(pool.answer_rate,1)}%`} hint={`${number(pool.network_answers)} ответов / ${number(pool.outgoing_attempts)} исходящих попыток`} color="text-ok" />
       <Kpi label="Роботы среди определённых (AMD)" value={pool.amd_robot_share == null ? '—' : `${number(pool.amd_robot_share,1)}%`} hint={pool.amd_checked ? `${number(pool.amd_robots)} / ${number(pool.amd_determined)} определённых · проверено ${number(pool.amd_coverage,1)}% ответов` : 'Проверенных ответов AMD ещё нет'} color="text-warn" />
     </div>
-    <div className="flex flex-wrap gap-2">{[['calls','Дозвон по номерам'],['amd','Роботы и нагрев (AMD)']].map(([key,label]) => <button key={key} type="button" onClick={() => setView(key)} className={`px-3 py-2 rounded-lg text-xs ${view === key ? 'bg-acc text-white' : 'bg-line/60 text-muted'}`}>{label}</button>)}</div>
-    {view === 'amd' ? <PoolAmdTable rows={rows} minimum={pool.min_attempts || 10} /> : <>
+    <div className="flex flex-wrap gap-2">{[['calls','Дозвон по номерам'],['amd','Роботы и нагрев (AMD)'],['quality','Качество AMD 2.0']].map(([key,label]) => <button key={key} type="button" onClick={() => setView(key)} className={`px-3 py-2 rounded-lg text-xs ${view === key ? 'bg-acc text-white' : 'bg-line/60 text-muted'}`}>{label}</button>)}</div>
+    {view === 'quality' ? <AmdQuality data={report.amd2_quality} /> : view === 'amd' ? <PoolAmdTable rows={rows} minimum={pool.min_attempts || 10} /> : <>
     <p className="text-xs text-dim">Дозвон = ответ клиентского плеча. Ответ телефона менеджера не учитывается. Ответ сети может быть автоответчиком. Сравнение номеров показывает результат выбранного периода.</p>
     {!rows.length ? <Empty>В пуле нет номеров для выбранных условий</Empty> : <AdaptiveTable headings={['А-номер из пула','Состояние','Исходящие попытки','Ответы сети','Дозвон, %','Соединения с оператором','Конверсия в соединение, %','Нет ответа','Ожидание / неизвестно','Входящие','Пропущенные входящие']} widths={[16,...Array(10).fill(8.4)]}>{rows.map((row) => <tr key={row.id || row.number} className={`border-b border-line/40 ${best?.number === row.number ? 'bg-ok/5' : ''}`}>
       <td className="py-3 pr-3 font-mono text-white">{row.number}{best?.number === row.number && <span className="block font-sans text-ok text-[10px]">Лучший за период</span>}</td>

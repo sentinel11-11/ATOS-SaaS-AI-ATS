@@ -59,10 +59,10 @@ FIELDS = {
     "records": {"base_url", "link_ttl_hours", "link_secret", "link_secret_env"},
     "crm": {"driver"},
 }
-FIELDS["ami"].update({"amd_enabled", *AMD_OPTIONS})
+FIELDS["ami"].update({"amd_enabled", "amd2_enabled", *AMD_OPTIONS})
 BOOLEAN_FIELDS = {"tls", "record_calls", "play_message", "inbound_enabled", "record",
                   "auto_create_contacts", "auto_create_tasks", "unsorted_on_new", "disabled", "sync_enabled",
-                  "enabled", "amd_enabled"}
+                  "enabled", "amd_enabled", "amd2_enabled"}
 ENV_FIELDS = {
     ("megafon_vats", "api_key_env"): "ATS_MEGAFON_API_KEY",
     ("megafon_vats", "crm_token_env"): "ATS_MEGAFON_CRM_TOKEN",
@@ -244,9 +244,10 @@ def _defaults(config, tenant_id):
                 "trunk": getattr(config, "ami_trunk", "mcm"), "tech": "PJSIP", "number_format": "ru8", "cli_endpoint_prefix": config.ami_cli_endpoint_prefix, "operator_number_map": config.ami_operator_number_map,
                 "caller_id_format": "d10", "context": getattr(config, "ami_context", "ats-beta"),
                 "answer_context": getattr(config, "ami_answer_context", "ats-beta-answer"),
-                "inbound_contexts": config.inbound_contexts, "record_calls": True, "play_message": True,
+                "inbound_contexts": config.inbound_contexts, "record_calls": config.ami_record_calls if phone_bound else True, "play_message": True,
                 "inbound_enabled": config.inbound_enabled if phone_bound else False, "dial_prefix": "",
                 "amd_enabled": config.ami_amd_enabled if phone_bound else False,
+                "amd2_enabled": config.ami_amd2_enabled if phone_bound else False,
                 **{key: getattr(config, "ami_" + key) if phone_bound else bounds[0] for key, bounds in AMD_OPTIONS.items()}},
         "megafon_vats": {"base_url": config.megafon_url if phone_bound else "", "api_key": MASK if phone_bound and config.megafon_api_key.get_secret_value() else "",
                          "crm_token": MASK if phone_bound and config.megafon_crm_token.get_secret_value() else "",
@@ -374,7 +375,7 @@ def settings_for_tenant(db, tenant_id):
         "megafon_vats": {"base_url": "megafon_url", "api_key": "megafon_api_key", "crm_token": "megafon_crm_token", "default_user": "megafon_user"},
         "amocrm": {"access_token": "amo_access_token", "webhook_token": "amo_webhook_token"},
     }
-    mappings["ami"].update({key: "ami_" + key for key in {"amd_enabled", *AMD_OPTIONS}})
+    mappings["ami"].update({key: "ami_" + key for key in {"amd_enabled", "amd2_enabled", *AMD_OPTIONS}})
     for provider, row in profiles.items():
         values = {**(row.public_values or {}), **decrypt_profile(row)}
         for source, target in mappings.get(provider, {}).items():

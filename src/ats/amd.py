@@ -1,6 +1,9 @@
 """Bounded, opt-in observations; AMD never changes call outcome or hangs up a call."""
 
 import re
+import stat
+import time
+from pathlib import Path
 from uuid import UUID
 
 # public profile name: (default, minimum, maximum), in AMD's positional order.
@@ -26,14 +29,30 @@ def answer_type(status, terminal=False):
         status, "unknown" if status in UNCERTAIN else "not_checked")
 
 
+def shadow_ready(config):
+    """Only capture while the local, tenant-bound analyzer reports capacity."""
+    if not (getattr(config, "ami_amd2_enabled", False) and config.ami_record_calls and config.telephony_tenant_id):
+        return False
+    try:
+        folder = Path(config.asterisk_recordings_dir) / "amd2"
+        marker = folder / f".ready-{config.telephony_tenant_id}"
+        info = marker.lstat()
+        return not folder.is_symlink() and stat.S_ISREG(info.st_mode) and 0 <= time.time() - info.st_mtime < 30
+    except (OSError, ValueError):
+        return False
+
+
 def variables(config):
     if not getattr(config, "ami_amd_enabled", False):
         return []
     # AMI Variable headers can split comma-separated values. Pass each bounded
     # integer separately rather than an AMD argument string in a header.
-    return [("Variable", "__ATS_AMD_ENABLED=1"), ("Variable", f"__ATS_RECORD_AMD={int(config.ami_record_calls)}"), *[
-        ("Variable", f"__ATS_{key.upper()}={getattr(config, 'ami_' + key)}") for key in OPTIONS
-    ]]
+    headers = [("Variable", "__ATS_AMD_ENABLED=1"),
+               ("Variable", f"__ATS_RECORD_AMD={int(config.ami_record_calls)}")]
+    if shadow_ready(config):
+        headers.append(("Variable", "__ATS_AMD2=1"))
+    headers.extend(("Variable", f"__ATS_{key.upper()}={getattr(config, 'ami_' + key)}") for key in OPTIONS)
+    return headers
 
 
 def prepare(db, attempt, config):
@@ -42,13 +61,19 @@ def prepare(db, attempt, config):
     if attempt.route != "multicom_ami" or not config.ami_amd_enabled:
         return
     endpoint = config.ami_cli_endpoint_prefix + attempt.caller_number if config.ami_cli_endpoint_prefix else config.ami_trunk
+    parameters = {"ami_" + key: getattr(config, "ami_" + key) for key in OPTIONS}
+    if (attempt.call_flow in {"mobile_callback", "browser_callback"} and config.ami_amd2_enabled
+            and attempt.tenant_id == config.telephony_tenant_id and config.ami_record_calls):
+        parameters["amd2_capture"] = "requested" if shadow_ready(config) else "offline"
     db.add(AnswerDetection(attempt_id=attempt.id, tenant_id=attempt.tenant_id,
                           endpoint=f"{config.ami_tech}/{endpoint}-",
-                          parameters={"ami_" + key: getattr(config, "ami_" + key) for key in OPTIONS}))
+                          parameters=parameters))
 
 
 def frozen_config(config, detection):
     return config.model_copy(update={"ami_amd_enabled": detection is not None,
+        "ami_amd2_enabled": bool(detection and detection.parameters.get("amd2_capture") == "requested"
+                                 and config.ami_amd2_enabled and config.ami_amd_enabled and config.ami_record_calls),
         **{key: value for key, value in (detection.parameters if detection else {}).items()
            if key in {"ami_" + option for option in OPTIONS}}})
 
@@ -78,7 +103,7 @@ def handle_frame(factory, tenant_id, frame):
         # below releases tenant channels and the reserved operator.
         db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
         attempt = db.scalar(select(Attempt).where(Attempt.id == ident, Attempt.tenant_id == tenant_id).with_for_update())
-        detection = db.get(AnswerDetection, ident)
+        detection = db.get(AnswerDetection, ident, with_for_update=True)
         if not attempt or attempt.route != "multicom_ami" or not detection or detection.tenant_id != tenant_id:
             return True
         if frame.get("ObservationMode", "") not in {"", "parallel"}:

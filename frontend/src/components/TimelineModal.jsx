@@ -3,6 +3,7 @@ import { Clock, Phone, Radio, Shield } from 'lucide-react';
 import { api } from '../api';
 import Modal from './Modal';
 import RecordingPlayer from './RecordingPlayer';
+import { AnswerReview } from './AmdShadow';
 import AnswerBadge from './AnswerBadge';
 
 const REASON_MESSAGES = {
@@ -40,7 +41,7 @@ export default function TimelineModal({ callId, onClose }) {
     if (!callId) return;
     setLoading(true);
     async function load() {
-      const res = await api(`/calls/${callId}/timeline`);
+      const res = await api(`/calls/${callId}/timeline`, { cache: false });
       if (res && res.call) {
         setData(res);
       }
@@ -89,6 +90,8 @@ export default function TimelineModal({ callId, onClose }) {
             <span className="font-bold text-white block mb-3">Записи разговора</span>
             {data.recordings?.length ? data.recordings.map((recording) => <div key={recording.id} className="mb-3"><RecordingPlayer source={recording.url} /></div>) : <RecordingPlayer source={call.recording} />}
           </div>
+
+          <AnswerReview key={call.id} call={call} />
 
           {failureReason && (
             <div className={`p-4 rounded-xl bg-[#081221] border ${failed ? 'border-bad/40' : 'border-line'}`} role={failed ? 'alert' : 'status'}>

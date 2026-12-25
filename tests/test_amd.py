@@ -281,8 +281,8 @@ def test_amd_installer_upgrades_published_v3_and_preserves_every_other_context(t
         installer.install(path)
 
 
-@pytest.mark.parametrize("version", [4, 5, 6])
-def test_amd_installer_replaces_published_blocking_versions_without_other_changes(tmp_path, version):
+@pytest.mark.parametrize("version", [4, 5, 6, 7])
+def test_amd_installer_replaces_published_versions_without_other_changes(tmp_path, version):
     spec = importlib.util.spec_from_file_location("amd_installer", Path(__file__).parents[1] / "scripts/install-amd.py")
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
@@ -298,7 +298,7 @@ def test_amd_installer_replaces_published_blocking_versions_without_other_change
     assert installer.install(path) is None
 
 
-@pytest.mark.parametrize("problem", ["active_call", "missing_spy"])
+@pytest.mark.parametrize("problem", ["active_call", "missing_spy", "check_only"])
 def test_amd_installation_checks_readiness_before_writing_dialplan(tmp_path, monkeypatch, problem):
     spec = importlib.util.spec_from_file_location("amd_installer", Path(__file__).parents[1] / "scripts/install-amd.py")
     installer = importlib.util.module_from_spec(spec)
@@ -319,7 +319,12 @@ def test_amd_installation_checks_readiness_before_writing_dialplan(tmp_path, mon
         return SimpleNamespace(returncode=0, stdout=output)
     monkeypatch.setattr(installer.subprocess, "run", run)
     monkeypatch.setattr(installer.callback, "install_audio", lambda: pytest.fail("must not touch directories"))
-    with pytest.raises(SystemExit) as error:
-        installer.main()
-    assert error.value.code == 1 and path.read_text() == original
+    if problem == "check_only":
+        monkeypatch.setattr("sys.argv", ["install-amd.py", "--check", "--dialplan-file", str(path)])
+        assert installer.main() is None
+    else:
+        with pytest.raises(SystemExit) as error:
+            installer.main()
+        assert error.value.code == 1
+    assert path.read_text() == original
     assert list(tmp_path.iterdir()) == [path]

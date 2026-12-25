@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     ami_play_message: bool = True
     ami_record_calls: bool = True
     ami_amd_enabled: bool = False
+    ami_amd2_enabled: bool = False
     ami_amd_initial_silence_ms: int = Field(default=2500, ge=100, le=10000)
     ami_amd_greeting_ms: int = Field(default=1500, ge=100, le=10000)
     ami_amd_after_greeting_silence_ms: int = Field(default=800, ge=100, le=5000)

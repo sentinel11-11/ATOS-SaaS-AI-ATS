@@ -7,7 +7,7 @@ import ExportMenu from '../components/ExportMenu';
 import AnswerBadge from '../components/AnswerBadge';
 import CallFilterFields, { callFilterParams, initialCallFilters } from '../components/CallFilterFields';
 
-const defaults = { ...initialCallFilters, from: '', to: '', q: '', scope: 'all', only_campaigns: false, campaign_id: '' };
+const defaults = { ...initialCallFilters, amd2_filter: '', from: '', to: '', q: '', scope: 'all', only_campaigns: false, campaign_id: '' };
 const directions = { out: 'Исходящий', in: 'Входящий', internal: 'Внутренний' };
 const outcomes = { reached: 'Дозвон', not_reached: 'Не дозвон', unknown: 'Ожидание / неизвестно' };
 
@@ -44,13 +44,24 @@ export default function Journal({ addToast, refreshKey, isAdmin=true }) {
   };
   const pagination = (top=false) => <div className="pager"><span>{total ? `${offset+1}–${Math.min(offset+limit,total)}` : '0'} из {total}</span><div className="actions"><button type="button" aria-label={top?'Предыдущая страница':'Назад'} disabled={loading||pending||offset===0} onClick={()=>setPage({query,offset:Math.max(0,offset-limit)})}>← Назад</button><button type="button" aria-label={top?'Следующая страница':'Далее'} disabled={loading||pending||offset+limit>=total} onClick={()=>setPage({query,offset:offset+limit})}>Далее →</button></div></div>;
   return <div className="rats-journal">
-    <div className="row"><div><h1>Журнал звонков</h1><small>{isAdmin?'Все операторы организации':'Только мои звонки'} · {timezone}</small></div><div className="actions">{isAdmin&&<button type="button" onClick={clear} className="del">Очистить журнал</button>}<ExportMenu path="/api/v2/export/calls" query={callFilterParams(draft).toString()} disabled={!!filterError}/></div></div>
+    <div className="row"><div><h1>Журнал звонков</h1><small>{isAdmin?'Все операторы организации':'Только мои звонки'} · {timezone}</small></div><div className="actions">{isAdmin&&<button type="button" onClick={clear} className="del">Очистить журнал</button>}<ExportMenu path="/api/v2/export/calls" query={new URLSearchParams([...callFilterParams(draft), ['include_amd2', 'true']]).toString()} disabled={!!filterError}/></div></div>
     <form onSubmit={event=>event.preventDefault()} className="fields card">
       <label>Клиент<input aria-label="Поиск по имени или номеру" value={draft.q} onChange={event=>setDraft(current=>({...current,q:event.target.value}))} placeholder="Поиск по имени или номеру"/></label>
       <label>От<input type="date" value={draft.from} onChange={event=>setDraft(current=>({...current,from:event.target.value}))}/></label>
       <label>До<input type="date" value={draft.to} onChange={event=>setDraft(current=>({...current,to:event.target.value}))}/></label>
       <CallFilterFields value={draft} onChange={setDraft} options={options} customer={false} recordings personal={!isAdmin}/>
       <div className="line"><button type="button" onClick={reset}>Сбросить</button><span className="filter-status" role="status">{pending||loading?'Обновление…':''}</span><details className="journal-extra"><summary>Дополнительно</summary><div className="edit">
+        <label>Проверка AMD 2.0
+          <select aria-label="Проверка AMD 2.0" value={draft.amd2_filter}
+            onChange={event => setDraft(current => ({...current, amd2_filter: event.target.value}))}>
+            <option value="">Все звонки</option><option value="analyzed">С анализом AMD 2.0</option>
+            <option value="unreviewed">{isAdmin ? 'Без проверки администратора' : 'Без моей оценки'}</option>
+            <option value="disagree">Оценки AMD расходятся</option>
+            <option value="audio">Тишина, гудки или одна сторона</option>
+            <option value="human">Вероятно человек</option><option value="robot">Вероятно робот</option>
+            <option value="unknown">Не определено</option><option value="missing">Нет результата AMD 2.0</option>
+          </select>
+        </label>
         <label>Телефон клиента<input value={draft.number} onChange={event=>setDraft(current=>({...current,number:event.target.value}))} placeholder="Номер или часть номера"/></label>
         <label>Область<select value={draft.scope} onChange={event=>setDraft(current=>({...current,scope:event.target.value}))}><option value="all">{isAdmin?'Все звонки':'Мои звонки'}</option><option value="external">Внешние</option><option value="internal">Внутренние</option>{isAdmin&&<option value="mine">Мои звонки</option>}</select></label>
         <label>ID кампании<input value={draft.campaign_id} onChange={event=>setDraft(current=>({...current,campaign_id:event.target.value}))}/></label>

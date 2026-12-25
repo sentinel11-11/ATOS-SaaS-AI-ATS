@@ -1,0 +1,34 @@
+[Unit]
+Description=RATS local AMD 2.0 post-call analysis
+After=postgresql.service
+Requires=postgresql.service
+ConditionPathIsDirectory=/var/spool/asterisk/monitor/ats-beta/amd2
+
+[Service]
+Type=simple
+User=ats-beta
+Group=ats-beta
+SupplementaryGroups=asterisk
+WorkingDirectory=/opt/ats-beta
+EnvironmentFile=/etc/ats-beta/ats.env
+Environment=PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ExecStart=/opt/ats-beta/.venv/bin/python -m ats.amd2_worker
+Restart=on-failure
+RestartSec=10
+Nice=15
+CPUQuota=40%
+MemoryMax=768M
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/spool/asterisk/monitor/ats-beta/amd2
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

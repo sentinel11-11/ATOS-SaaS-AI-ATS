@@ -100,7 +100,7 @@ def native_asterisk(tmp_path, provider_config, monkeypatch, request):
         "-p", "127.0.0.1::5038", "-p", "127.0.0.1::8088", "--mount", f"type=bind,src={folder},dst=/input,readonly",
         "--entrypoint", "sh", IMAGE, "-c",
         "mkdir -p /usr/share/asterisk; cp -an /var/lib/asterisk/. /usr/share/asterisk/; "
-        "mkdir -p /var/spool/asterisk/monitor/ats-beta /var/lib/asterisk/sounds/ats-beta; "
+        "mkdir -p /var/spool/asterisk/monitor/ats-beta/amd2 /var/lib/asterisk/sounds/ats-beta; "
         "cp /input/sounds/ats-beta/* /var/lib/asterisk/sounds/ats-beta/; "
         "mkdir -p /tmp/agi; if test -f /input/ats_return_call.py; then cp /input/ats_return_call.py /tmp/agi/; chmod 755 /tmp/agi/ats_return_call.py; fi; "
         "exec asterisk -f -n -C /input/asterisk.conf",
