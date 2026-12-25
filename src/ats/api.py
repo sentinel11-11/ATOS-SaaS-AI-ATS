@@ -540,6 +540,7 @@ def attempts(p=Depends(principal), db=Depends(session), offset: int = 0):
 
 @app.post("/api/v1/attempts/{attempt_id}/resolve")
 def resolve(attempt_id: UUID, data: schemas.ResolveAttempt, p=Depends(admin), db=Depends(session)):
+    db.scalar(select(Tenant).where(Tenant.id == p.tenant_id).with_for_update())
     row = TenantRepository(db, p.tenant_id).get(Attempt, attempt_id, lock=True)
     if row.status != "unknown":
         raise Problem(409, "only_unknown_can_be_resolved")

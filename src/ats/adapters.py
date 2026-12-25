@@ -13,6 +13,23 @@ import httpx
 class DeliveryUnknown(Exception):
     """The remote side may have accepted a write. Never blindly repeat it."""
 
+    def __init__(self, *args, operation=None, phase=None):
+        super().__init__(*args)
+        self.operation, self.phase = operation, phase
+
+
+def delivery_failure_detail(error):
+    """Fixed AMI metadata only: no exception text, credentials or action parameters."""
+    parts = ["provider_delivery_unknown"]
+    if error.operation in {"Login", "PJSIPShowEndpoint", "Getvar", "Originate"}:
+        parts.append(f"ami_action={error.operation}")
+    if error.phase in {"send", "response_timeout"}:
+        parts.append(f"phase={error.phase}")
+    error_number = getattr(error.__cause__, "errno", None)
+    if type(error_number) is int and 0 <= error_number <= 4096:
+        parts.append(f"errno={error_number}")
+    return "; ".join(parts)
+
 
 class Retryable(Exception):
     def __init__(self, code="temporary_failure", retry_after=0):
@@ -514,11 +531,11 @@ class AMI:
                 try:
                     self.sock.sendall(payload)
                 except OSError as e:
-                    raise DeliveryUnknown() from e
+                    raise DeliveryUnknown(operation=name, phase="send") from e
             try:
                 response = answer.get(timeout=10)
             except queue.Empty as e:
-                raise DeliveryUnknown() from e
+                raise DeliveryUnknown(operation=name, phase="response_timeout") from e
             if response.get("Response") != "Success":
                 raise Rejected("ami_action_rejected")
             return response
@@ -572,7 +589,14 @@ class AMI:
                                 collector = self.event_lists.get(frame.get("ActionID"))
                             if collector is not None:
                                 collector.put_nowait(frame)
-                            self.on_event(frame)
+                            try:
+                                self.on_event(frame)
+                            except Exception as exc:
+                                import logging
+
+                                logging.getLogger("ats.ami").error(
+                                    "ami_event_handler_failed type=%s", type(exc).__name__
+                                )
                         elif "Response" in frame:
                             with self.lock:
                                 waiter = self.pending.get(frame.get("ActionID"))

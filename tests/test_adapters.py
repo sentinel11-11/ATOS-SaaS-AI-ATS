@@ -1,4 +1,6 @@
 import json
+import queue
+import socket
 import socketserver
 import threading
 from types import SimpleNamespace
@@ -8,7 +10,15 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from ats.adapters import AMI, AmoCRM, DeliveryUnknown, Megafon, Rejected, Retryable
+from ats.adapters import (
+    AMI,
+    AmoCRM,
+    DeliveryUnknown,
+    Megafon,
+    Rejected,
+    Retryable,
+    delivery_failure_detail,
+)
 
 
 def config(**changes):
@@ -187,6 +197,74 @@ def test_ami_real_socket_correlates_response_and_user_event():
         driver.close()
         server.shutdown()
         server.server_close()
+
+
+def test_ami_reader_survives_an_event_handler_failure_and_delivers_the_next_response(caplog):
+    client, server = socket.socketpair()
+    delivered = threading.Event()
+    seen = []
+
+    def callback(frame):
+        seen.append(frame["Event"])
+        if frame["Event"] == "Hangup":
+            raise RuntimeError("fixture-private-handler-value")
+        delivered.set()
+
+    driver = AMI(config(), callback)
+    driver.sock = client
+    reader = threading.Thread(target=driver._read, args=(client,), daemon=True)
+    reader.start()
+
+    def respond():
+        with server.makefile("rb") as stream:
+            frame = {}
+            while line := stream.readline():
+                if line == b"\r\n":
+                    server.sendall((
+                        "Event: Hangup\r\nSecret: fixture-private-frame-value\r\n\r\n"
+                        f"Response: Success\r\nActionID: {frame['ActionID']}\r\n\r\n"
+                        "Event: FullyBooted\r\n\r\n"
+                    ).encode())
+                    return
+                key, value = line.decode().split(":", 1)
+                frame[key.strip()] = value.strip()
+
+    responder = threading.Thread(target=respond, daemon=True)
+    responder.start()
+    try:
+        assert driver.action("Ping", [])["Response"] == "Success"
+        assert delivered.wait(timeout=2)
+        assert reader.is_alive() and driver.sock is client
+        assert seen == ["Hangup", "FullyBooted"]
+        assert "ami_event_handler_failed type=RuntimeError" in caplog.text
+        assert "fixture-private" not in caplog.text
+    finally:
+        driver.close()
+        server.close()
+        responder.join(timeout=2)
+        reader.join(timeout=2)
+
+
+@pytest.mark.parametrize("phase", ["send", "response_timeout"])
+def test_ami_delivery_failure_metadata_is_bounded_and_never_contains_action_values(monkeypatch, phase):
+    class BrokenSocket:
+        def sendall(self, payload):
+            if phase == "send":
+                raise BrokenPipeError(32, "fixture-private-network-value")
+
+    driver = AMI(config(), lambda _: None)
+    driver.sock = BrokenSocket()
+    if phase == "response_timeout":
+        monkeypatch.setattr(queue.Queue, "get", lambda *args, **kwargs: (_ for _ in ()).throw(queue.Empty()))
+    with pytest.raises(DeliveryUnknown) as caught:
+        driver.action("Originate", [("Variable", "token=fixture-private-action-value")])
+    detail = delivery_failure_detail(caught.value)
+    assert f"ami_action=Originate; phase={phase}" in detail
+    assert ("errno=32" in detail) == (phase == "send")
+    assert "fixture-private" not in detail and not driver.pending
+    assert delivery_failure_detail(DeliveryUnknown(
+        "fixture-private-exception-value", operation="fixture-private-operation", phase="fixture-private-phase",
+    )) == "provider_delivery_unknown"
 
 
 def test_megafon_webhook_auth_durability_and_no_secret_storage(

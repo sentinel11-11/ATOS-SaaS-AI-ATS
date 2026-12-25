@@ -1,7 +1,7 @@
 import os
 import subprocess
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import func, select
@@ -10,11 +10,184 @@ from test_widget_protocol import browser_agent as browser_agent_fixture
 from test_widget_protocol import create, payload
 from test_widget_protocol import widget as widget_fixture
 
-from ats.adapters import Retryable
-from ats.models import Attempt, CallLeg, Operator, Outbox, QueueEntry, now
+from ats.adapters import DeliveryUnknown, Retryable
+from ats.models import Attempt, CallLeg, Operator, Outbox, QueueEntry, WidgetCall, now
 from ats.workers import Worker
 
 callback, widget, browser_agent = callback_fixture, widget_fixture, browser_agent_fixture
+
+
+@pytest.fixture(params=["forward", "browser"])
+def ambiguous(factory, widget, browser_agent, monkeypatch, request):
+    ident = create(widget, payload(mode=request.param, protocol_version=3))["call_id"]
+    widget["client"].post(f"/api/v1/amo/widget/v2/calls/{ident}/start", headers=widget["headers"])
+    worker = Worker(factory)
+    worker.schedule()
+    driver = worker.driver("multicom_ami", widget["tenant_id"])
+    dispatched = []
+
+    def lose_ack(*args, **kwargs):
+        dispatched.append(str(args[0]))
+        raise DeliveryUnknown() from BrokenPipeError(32, "fixture-private-transport-value")
+
+    monkeypatch.setattr(driver, "originate_browser" if request.param == "browser" else "originate_callback", lose_ack)
+    assert worker.telephony()
+    with factory() as db:
+        attempt = db.scalar(select(Attempt))
+        assert attempt.status == "unknown" and attempt.reason == "provider_delivery_unknown"
+        attempt_id = attempt.id
+    return {**widget, "call_id": ident, "attempt_id": attempt_id, "worker": worker, "dispatched": dispatched}
+
+
+def aged_dispatch(factory, uncertain):
+    with factory.begin() as db:
+        job = db.scalar(select(Outbox).where(Outbox.dedupe_key == f"dial:{uncertain['attempt_id']}"))
+        job.available_at = now() - timedelta(seconds=60)
+
+
+def test_ambiguous_delivery_queues_reconciliation_without_redial(factory, ambiguous):
+    with factory() as db:
+        job = db.scalar(select(Outbox).where(Outbox.dedupe_key == f"callback-reconcile:{ambiguous['attempt_id']}"))
+        assert job is not None and job.status == "pending"
+        assert job.payload["command"] == "callback_reconcile"
+    assert ambiguous["dispatched"] == [str(ambiguous["attempt_id"])]
+    ambiguous["worker"].telephony()
+    assert len(ambiguous["dispatched"]) == 1
+
+
+def test_ambiguous_delivery_is_released_only_after_settling_and_empty_snapshots(factory, ambiguous):
+    aged_dispatch(factory, ambiguous)
+    assert ambiguous["worker"].call_control()
+    with factory() as db:
+        call = db.get(Attempt, ambiguous["attempt_id"])
+        assert call.status == "failed" and call.reason == "callback_terminal_evidence_missing"
+        assert db.get(Operator, ambiguous["operator_id"]).status == "free"
+        assert db.scalar(select(QueueEntry)).status == "completed"
+        assert not db.get(WidgetCall, UUID(ambiguous["call_id"])).cancel_requested
+    assert ambiguous["provider"].hangups == []
+    ambiguous["worker"].telephony()
+    assert len(ambiguous["dispatched"]) == 1
+
+
+def test_ambiguous_delivery_with_live_channels_never_hangs_up_or_frees_the_operator(factory, ambiguous):
+    aged_dispatch(factory, ambiguous)
+    ambiguous["provider"].channels["PJSIP/still-live-00000001"] = {
+        "UNIQUEID": "live.1", "ATS_ATTEMPT_ID": str(ambiguous["attempt_id"])}
+    assert ambiguous["worker"].call_control()
+    with factory() as db:
+        assert db.get(Attempt, ambiguous["attempt_id"]).status == "unknown"
+        assert db.get(Operator, ambiguous["operator_id"]).status == "busy"
+    assert ambiguous["provider"].hangups == [] and len(ambiguous["dispatched"]) == 1
+
+
+def test_ambiguous_delivery_with_incomplete_ami_evidence_keeps_reservations(factory, ambiguous):
+    aged_dispatch(factory, ambiguous)
+    ambiguous["provider"].list_items_override = 1
+    assert ambiguous["worker"].call_control()
+    with factory() as db:
+        assert db.get(Attempt, ambiguous["attempt_id"]).status == "unknown"
+        assert db.get(Operator, ambiguous["operator_id"]).status == "busy"
+        job = db.scalar(select(Outbox).where(Outbox.kind == "control"))
+        assert job.status == "pending" and job.last_error == "ami_channel_snapshot_incomplete"
+    assert ambiguous["provider"].hangups == [] and len(ambiguous["dispatched"]) == 1
+
+
+@pytest.mark.parametrize("dispatch_state", ["pending", "leased", "unknown"])
+def test_automatic_delivery_reconciliation_never_releases_an_unsettled_originate(factory, ambiguous, dispatch_state):
+    with factory.begin() as db:
+        job = db.scalar(select(Outbox).where(Outbox.kind == "telephony"))
+        job.status, job.available_at = dispatch_state, now()
+    assert ambiguous["worker"].call_control()
+    with factory() as db:
+        assert db.get(Attempt, ambiguous["attempt_id"]).status == "unknown"
+        assert db.get(Operator, ambiguous["operator_id"]).status == "busy"
+    assert ambiguous["provider"].hangups == []
+
+
+@pytest.mark.parametrize("control_state", [None, "done", "dead", "unknown", "pending", "leased"])
+def test_watchdog_backfills_ambiguous_callbacks_without_resetting_control_backoff(
+    factory, ambiguous, control_state,
+):
+    key = f"callback-reconcile:{ambiguous['attempt_id']}"
+    deadline, token = now() + timedelta(minutes=5), uuid4()
+    with factory.begin() as db:
+        call = db.get(Attempt, ambiguous["attempt_id"])
+        call.reason = "callback_evidence_missing"
+        job = db.scalar(select(Outbox).where(Outbox.dedupe_key == key))
+        if control_state is None:
+            db.delete(job)
+        else:
+            job.status, job.available_at = control_state, deadline
+            job.lease_token, job.lease_until = token, deadline
+    ambiguous["worker"].watchdog()
+    ambiguous["worker"].watchdog()
+    with factory() as db:
+        jobs = db.scalars(select(Outbox).where(Outbox.dedupe_key == key)).all()
+        assert len(jobs) == 1
+        job = jobs[0]
+        if control_state in {"pending", "leased"}:
+            assert (job.status, job.available_at, job.lease_token, job.lease_until) == (
+                control_state, deadline, token, deadline,
+            )
+        else:
+            assert job.status == "pending" and job.available_at < deadline
+            assert job.lease_token is None and job.lease_until is None
+        assert db.get(Operator, ambiguous["operator_id"]).status == "busy"
+        assert db.get(Attempt, ambiguous["attempt_id"]).status == "unknown"
+    assert ambiguous["provider"].hangups == [] and len(ambiguous["dispatched"]) == 1
+
+
+def test_callback_watchdog_checks_asterisk_before_releasing_an_old_accepted_call(factory, stuck):
+    with factory.begin() as db:
+        call = db.get(Attempt, stuck["attempt_id"])
+        call.status, call.reason = "accepted", ""
+        call.updated_at = now() - timedelta(hours=1)
+    stuck["worker"].watchdog()
+    with factory() as db:
+        call = db.get(Attempt, stuck["attempt_id"])
+        assert (call.status, call.reason) == ("unknown", "callback_evidence_missing")
+        assert db.get(Operator, stuck["operator_id"]).status == "busy"
+    assert stuck["worker"].call_control()
+    with factory() as db:
+        assert db.get(Attempt, stuck["attempt_id"]).status == "failed"
+        assert db.get(Operator, stuck["operator_id"]).status == "free"
+    assert stuck["provider"].hangups == []
+
+
+@pytest.mark.parametrize("field,value", [("route", "megafon_vats"), ("call_flow", "standard")])
+def test_watchdog_never_schedules_ami_callback_reconciliation_for_another_flow(factory, ambiguous, field, value):
+    with factory.begin() as db:
+        call = db.get(Attempt, ambiguous["attempt_id"])
+        setattr(call, field, value)
+        db.delete(db.scalar(select(Outbox).where(Outbox.kind == "control")))
+    ambiguous["worker"].watchdog()
+    with factory() as db:
+        assert db.scalar(select(Outbox).where(Outbox.kind == "control")) is None
+
+
+def test_watchdog_does_not_starve_an_orphan_behind_already_scheduled_callbacks(factory, ambiguous):
+    key = f"callback-reconcile:{ambiguous['attempt_id']}"
+    with factory.begin() as db:
+        original = db.get(Attempt, ambiguous["attempt_id"])
+        db.delete(db.scalar(select(Outbox).where(Outbox.dedupe_key == key)))
+        for index in range(100):
+            ident = uuid4()
+            db.add(Attempt(
+                id=ident, tenant_id=original.tenant_id, item_id=original.item_id,
+                ordinal=index + 2, route="multicom_ami", call_flow=original.call_flow,
+                status="unknown", reason="callback_evidence_missing",
+                updated_at=now() - timedelta(minutes=1),
+            ))
+            db.add(Outbox(
+                tenant_id=original.tenant_id, kind="control", dedupe_key=f"callback-reconcile:{ident}",
+                payload={"attempt_id": str(ident), "command": "callback_reconcile"},
+                available_at=now() + timedelta(minutes=5),
+            ))
+    ambiguous["worker"].watchdog()
+    with factory() as db:
+        job = db.scalar(select(Outbox).where(Outbox.dedupe_key == key))
+        assert job is not None and job.status == "pending"
+    assert ambiguous["provider"].hangups == [] and len(ambiguous["dispatched"]) == 1
 
 
 @pytest.fixture(params=["forward", "browser"])

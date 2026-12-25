@@ -426,6 +426,7 @@ def clear_background(p=Depends(admin), db=Depends(session)):
 @router.post("/calls/reconcile-stale")
 def reconcile_stale_calls(p=Depends(admin), db=Depends(session)):
     """Close provider calls that have had no state update for 15 minutes."""
+    db.scalar(select(Tenant).where(Tenant.id == p.tenant_id).with_for_update())
     cutoff = now() - timedelta(minutes=15)
     rows = db.scalars(select(Attempt).where(Attempt.tenant_id == p.tenant_id, Attempt.status.in_(ACTIVE), Attempt.updated_at < cutoff).with_for_update()).all()
     requires_evidence = 0

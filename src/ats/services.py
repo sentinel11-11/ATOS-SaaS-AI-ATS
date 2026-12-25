@@ -523,10 +523,23 @@ def finish_attempt(db, attempt, event, reason=""):
 
 
 def drain_inbox(db):
+    # Match allocation/event writers: Tenant -> Inbox -> Attempt. Holding an
+    # Attempt before an inserted event's Tenant FK can deadlock the AMI reader.
+    tenant_id = db.scalar(
+        select(Tenant.id).join(Inbox, Inbox.tenant_id == Tenant.id)
+        .where(Inbox.status.in_(["pending", "orphan"]), Inbox.available_at <= now())
+        .order_by(Inbox.received_at, Inbox.id)
+        .with_for_update(of=Tenant, skip_locked=True).limit(1)
+    )
+    if tenant_id is None:
+        return False
     row = db.scalar(
         select(Inbox)
-        .where(Inbox.status.in_(["pending", "orphan"]), Inbox.available_at <= now())
-        .order_by(Inbox.received_at)
+        .where(
+            Inbox.tenant_id == tenant_id,
+            Inbox.status.in_(["pending", "orphan"]), Inbox.available_at <= now(),
+        )
+        .order_by(Inbox.received_at, Inbox.id)
         .with_for_update(skip_locked=True)
         .limit(1)
     )

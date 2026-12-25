@@ -209,3 +209,6 @@ scp "root@SERVER_IP:/root/asterisk-export.tar.gz.sha256" "$env:USERPROFILE\Downl
 
 Полный снимок сохраняет текущую установку. Для нового клиента используется его
 JSON-профиль: старые IP, UUID, домены, пароли и сертификаты в него не копируются.
+
+Порядок действий при зависшем исходящем после сбоя AMI или PostgreSQL:
+[сверка callback и обновление сервера](AMI_CALLBACK_RECOVERY_RU.md).

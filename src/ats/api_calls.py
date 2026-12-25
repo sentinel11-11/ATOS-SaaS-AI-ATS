@@ -21,6 +21,7 @@ from ats.models import (
     Outbox,
     QueueEntry,
     Recording,
+    Tenant,
 )
 from ats.repositories import TenantRepository
 from ats.security import admin, principal
@@ -109,6 +110,7 @@ def call_detail(attempt_id: UUID, p=Depends(principal), db=Depends(session)):
 
 @router.post("/calls/{attempt_id}/hangup", status_code=202)
 def call_hangup(attempt_id: UUID, p=Depends(principal), db=Depends(session)):
+    db.scalar(select(Tenant).where(Tenant.id == p.tenant_id).with_for_update())
     repo = TenantRepository(db, p.tenant_id)
     row = repo.get(Attempt, attempt_id, lock=True)
     if p.role != "admin":

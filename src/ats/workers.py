@@ -9,9 +9,18 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import String, cast, delete, or_, select
+from sqlalchemy.exc import DBAPIError
 
-from ats.adapters import AMI, AmoCRM, DeliveryUnknown, Megafon, Rejected, Retryable
+from ats.adapters import (
+    AMI,
+    AmoCRM,
+    DeliveryUnknown,
+    Megafon,
+    Rejected,
+    Retryable,
+    delivery_failure_detail,
+)
 from ats.amo_context import contact_context, reference_data
 from ats.callback_affinity import remember_outbound
 from ats.config import settings
@@ -116,17 +125,31 @@ class Worker:
         run_due(self.factory)
 
     def ami_event(self, frame):
+        # A failed event transaction must not kill AMI's response reader. Retry
+        # only transactions PostgreSQL explicitly rolled back, never Originate.
+        for retry in range(3):
+            try:
+                self._persist_ami_event(frame)
+                return
+            except DBAPIError as exc:
+                code = getattr(exc.orig, "sqlstate", None)
+                if code in {"40P01", "40001"} and retry < 2:
+                    log.warning("ami_event_persist_retry sqlstate=%s", code)
+                    continue
+                log.error("ami_event_persist_failed type=%s", type(exc).__name__)
+                return
+            except Exception as exc:
+                log.error("ami_event_persist_failed type=%s", type(exc).__name__)
+                return
+
+    def _persist_ami_event(self, frame):
         config = settings()
         from ats.amd import handle_frame as handle_amd
         from ats.callbacks import handle_frame
 
-        try:
-            if handle_amd(self.factory, config.telephony_tenant_id, frame):
-                return
-            if handle_frame(self.factory, config.telephony_tenant_id, frame):
-                return
-        except Exception as exc:
-            log.error("callback_event_persist_failed type=%s", type(exc).__name__)
+        if handle_amd(self.factory, config.telephony_tenant_id, frame):
+            return
+        if handle_frame(self.factory, config.telephony_tenant_id, frame):
             return
         if config.inbound_enabled and config.telephony_tenant_id:
             from ats.inbound import ingest_inbound
@@ -183,6 +206,7 @@ class Worker:
         if frame.get("Event") == "OriginateResponse" and frame.get("ActionID"):
             try:
                 with self.factory.begin() as db:
+                    db.scalar(select(Tenant).where(Tenant.id == config.telephony_tenant_id).with_for_update())
                     attempt = db.scalar(
                         select(Attempt)
                         .where(
@@ -202,6 +226,9 @@ class Worker:
             if channels:
                 try:
                     with self.factory.begin() as db:
+                        # Allocators take Tenant -> Attempt. Taking Attempt
+                        # first deadlocks with Inbox's Tenant foreign key.
+                        db.scalar(select(Tenant).where(Tenant.id == config.telephony_tenant_id).with_for_update())
                         attempt = db.scalar(
                             select(Attempt)
                             .where(
@@ -272,33 +299,30 @@ class Worker:
                 payload["reason"] = "invalid_media_result"
         if frame.get("DialStatus") in {"BUSY", "NOANSWER"}:
             payload["reason"] = "busy" if frame["DialStatus"] == "BUSY" else "no_answer"
-        try:
-            with self.factory.begin() as db:
-                if frame.get("Channel") and len(frame["Channel"]) <= 160:
-                    call = db.scalar(
-                        select(Attempt)
-                        .where(
-                            Attempt.id == UUID(external),
-                            Attempt.tenant_id == settings().telephony_tenant_id,
-                        )
-                        .with_for_update()
+        with self.factory.begin() as db:
+            db.scalar(select(Tenant).where(Tenant.id == config.telephony_tenant_id).with_for_update())
+            if frame.get("Channel") and len(frame["Channel"]) <= 160:
+                call = db.scalar(
+                    select(Attempt)
+                    .where(
+                        Attempt.id == UUID(external),
+                        Attempt.tenant_id == config.telephony_tenant_id,
                     )
-                    if call:
-                        if call.call_flow in {"mobile_callback", "browser_callback"}:
-                            return
-                        call.channel = frame["Channel"]
-                ingest(
-                    db,
-                    settings().telephony_tenant_id,
-                    "multicom_ami",
-                    f"{external}:{event}",
-                    external,
-                    event,
-                    payload,
+                    .with_for_update()
                 )
-        except Exception as e:
-            # AMI doesn't replay events: stale attempts will become unknown, never be redialed.
-            log.error("ami_event_persist_failed type=%s", type(e).__name__)
+                if call:
+                    if call.call_flow in {"mobile_callback", "browser_callback"}:
+                        return
+                    call.channel = frame["Channel"]
+            ingest(
+                db,
+                config.telephony_tenant_id,
+                "multicom_ami",
+                f"{external}:{event}",
+                external,
+                event,
+                payload,
+            )
 
     def driver(self, route, tenant_id=None, config=None):
         key = (route, str(tenant_id or "deployment"))
@@ -557,12 +581,14 @@ class Worker:
                 )
         except Problem as e:
             with self.factory.begin() as db:
+                db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
                 row = TenantRepository(db, tenant_id).get(Attempt, attempt_id, lock=True)
                 finish_attempt(db, row, "failed", e.code)
                 complete_job(db, job_id, token, "dead", e.code)
             return True
         except (DeliveryUnknown, Retryable, Rejected) as e:
             with self.factory.begin() as db:
+                db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
                 row = TenantRepository(db, tenant_id).get(Attempt, attempt_id, lock=True)
                 if isinstance(e, (Retryable, Rejected)):
                     finish_attempt(db, row, "failed", getattr(e, "code", "provider_rejected"))
@@ -573,10 +599,18 @@ class Worker:
                 complete_job(
                     db, job_id, token, "unknown" if row.status == "unknown" else "done", row.reason
                 )
+                if (
+                    isinstance(e, DeliveryUnknown) and row.status == "unknown"
+                    and row.route == "multicom_ami"
+                    and row.call_flow in {"mobile_callback", "browser_callback"}
+                ):
+                    from ats.callbacks import queue_reconciliation
+
+                    event(db, row, "unknown", delivery_failure_detail(e))
+                    queue_reconciliation(db, row)
             return True
         with self.factory.begin() as db:
-            if not mobile_callback and not browser_callback:
-                db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+            db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
             row = TenantRepository(db, tenant_id).get(Attempt, attempt_id, lock=True)
             row.external_id = external_id
             row.status, row.updated_at = next_state(row.status, "accepted"), now()
@@ -908,8 +942,9 @@ class Worker:
         with self.factory.begin() as db:
             db.execute(delete(CallbackAffinity).where(CallbackAffinity.expires_at <= now()))
         with self.factory.begin() as db:
-            tenants = list(db.scalars(select(Tenant.id)).all())
+            tenants = list(db.scalars(select(Tenant.id).order_by(Tenant.id)).all())
             for tenant_id in tenants:
+                db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
                 options = db.scalar(
                     select(WorkspaceSettings).where(WorkspaceSettings.tenant_id == tenant_id)
                 )
@@ -976,6 +1011,26 @@ class Worker:
                         finish_attempt(db, row, "failed", "stale_call_reconciled")
                     else:
                         finish_attempt(db, row, "failed", "provider_terminal_event_missing")
+                # Recover also after a crash between recording an ambiguous
+                # outcome and scheduling its read-only AMI reconciliation.
+                # Existing leased/pending jobs keep their lease and backoff.
+                from ats.callbacks import queue_reconciliation
+
+                covered = select(Outbox.id).where(
+                    Outbox.tenant_id == Attempt.tenant_id,
+                    Outbox.dedupe_key == "callback-reconcile:" + cast(Attempt.id, String),
+                    Outbox.status.in_(["pending", "leased"]),
+                ).exists()
+                uncertain = db.scalars(
+                    select(Attempt).where(
+                        Attempt.tenant_id == tenant_id, Attempt.route == "multicom_ami",
+                        Attempt.call_flow.in_(["mobile_callback", "browser_callback"]),
+                        Attempt.status == "unknown", ~covered,
+                    ).order_by(Attempt.updated_at, Attempt.id)
+                    .with_for_update(skip_locked=True).limit(100)
+                ).all()
+                for row in uncertain:
+                    queue_reconciliation(db, row)
 
     def diagnostic_job(self):
         """Read-only provider probes run outside API requests and DB transactions."""
