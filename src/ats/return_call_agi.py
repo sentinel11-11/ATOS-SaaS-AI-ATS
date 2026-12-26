@@ -3,7 +3,7 @@
 import logging
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
@@ -63,9 +63,10 @@ def answer(ident: UUID, db=Depends(limited_session)):
 
 
 @app.post("/release/{ident}")
-def release(ident: UUID, hangup: bool = False, db=Depends(limited_session)):
+def release(ident: UUID, hangup: bool = False, fallback_seconds: int | None = Query(None, ge=0, le=86400),
+            db=Depends(limited_session)):
     route = get_route(db, ident)
     if route:
-        release_route(db, route, hangup=hangup)
+        release_route(db, route, hangup=hangup, fallback_seconds=fallback_seconds if hangup else None)
     db.commit()
     return {}

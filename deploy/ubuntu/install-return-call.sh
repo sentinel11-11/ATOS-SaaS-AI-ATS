@@ -29,13 +29,18 @@ for i in "${!targets[@]}"; do
     exit 1
   fi
   if [[ -e "${targets[i]}" ]] && ! cmp -s "${sources[i]}" "${targets[i]}"; then
-    # Only the previous shipped dialplan can be upgraded automatically.
+    # Only exact published versions of the AGI and dialplan may be replaced.
     # Private customer routes and the provider's PJSIP configuration stay intact.
     previous=$(sha256sum "${targets[i]}" | awk '{print $1}')
-    if [[ "$mode" != --update || "$i" != 1 || "$previous" != 34c518bbb83f6aaf8b8e63a4bc47ae0d913e512ea8443e90adf2a6c21b6b57dd ]]; then
-      printf 'Review the existing file %s before installing.\n' "${targets[i]}" >&2
-      exit 1
-    fi
+    case "$mode:$i:$previous" in
+      --update:0:a7da1a445d7091deb456055255b12488ba0955cdc13723778adbc2289de6a987|\
+      --update:1:34c518bbb83f6aaf8b8e63a4bc47ae0d913e512ea8443e90adf2a6c21b6b57dd|\
+      --update:1:1c467c73ecf8f8e93b961fb4070fd152b634da27292c4f442b2f21d8baa9db71) ;;
+      *)
+        printf 'Review the existing file %s before installing.\n' "${targets[i]}" >&2
+        exit 1
+        ;;
+    esac
   fi
 done
 if [[ "$mode" == --update ]]; then

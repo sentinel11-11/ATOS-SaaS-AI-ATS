@@ -4,48 +4,9 @@ import argparse
 import json
 import os
 import re
-from datetime import timedelta
 from pathlib import Path
 
-
-def reconcile(factory, tenant_id, inbound_id, driver, *, apply=False):
-    from sqlalchemy import select
-
-    from ats.inbound import ingest_inbound
-    from ats.inbound_callback import release_route
-    from ats.models import Audit, InboundCall, InboundCallback, Tenant, now
-    from ats.repositories import TenantRepository
-
-    with factory() as db:
-        call = TenantRepository(db, tenant_id).get(InboundCall, inbound_id)
-        if call.status in {"completed", "failed"}:
-            return {"state": "terminal", "status": call.status}
-        route = db.get(InboundCallback, inbound_id)
-        if call.route != "multicom_ami" or call.status != "ringing" or route and route.answered_at:
-            return {"state": "answer_evidence_required", "status": call.status}
-        if call.updated_at > now() - timedelta(seconds=45):
-            return {"state": "settling", "status": call.status}
-        version = (call.status, call.updated_at, call.external_id)
-    # Conservative: this repair never hangs up channels and requires the whole
-    # PBX to be idle. Failed/incomplete AMI snapshots propagate without writes.
-    if driver.channels():
-        return {"state": "pbx_active"}
-    if not apply:
-        return {"state": "pbx_active" if driver.channels() else "orphan_candidate", "status": "ringing"}
-    with factory.begin() as db:
-        db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
-        call = TenantRepository(db, tenant_id).get(InboundCall, inbound_id, lock=True)
-        route = db.get(InboundCallback, inbound_id)
-        if (call.status, call.updated_at, call.external_id) != version or route and route.answered_at:
-            return {"state": "call_changed", "status": call.status}
-        if driver.channels():
-            return {"state": "pbx_active"}
-        if route:
-            release_route(db, route, hangup=True)
-        ingest_inbound(db, tenant_id, call.route, call.external_id, call.phone, call.destination, "failed", 0)
-        db.add(Audit(tenant_id=tenant_id, actor_id=None, entity_id=inbound_id,
-                     action="inbound.channels_reconciled"))
-    return {"state": "terminal", "status": "failed"}
+from ats.inbound_reconciliation import reconcile
 
 
 def main():

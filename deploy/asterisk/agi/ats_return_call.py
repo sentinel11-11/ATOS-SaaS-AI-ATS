@@ -82,7 +82,12 @@ def main():
             if request(f"/answer/{UUID(argument)}").get("answered") is True:
                 set_variable("ATS_RETURN_ACCEPTED", "1")
         elif command in {"release", "hangup"}:
-            request(f"/release/{UUID(argument)}?hangup={str(command == 'hangup').lower()}")
+            path = f"/release/{UUID(argument)}?hangup={str(command == 'hangup').lower()}"
+            if command == "hangup" and sys.argv[3:4] == ["ANSWER"]:
+                seconds = sys.argv[4] if len(sys.argv) > 4 else ""
+                duration = int(seconds) if re.fullmatch(r"[0-9]{1,5}", seconds) else 0
+                path += f"&fallback_seconds={min(duration, 86400)}"
+            request(path)
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         # A missing route or local lookup failure leaves the existing inbound path in charge.
         return

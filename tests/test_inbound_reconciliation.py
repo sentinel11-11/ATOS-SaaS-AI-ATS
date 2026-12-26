@@ -147,3 +147,165 @@ def test_cli_uses_complete_ami_without_exposing_credentials(factory, provider_co
     assert ("terminal" if apply else "orphan_candidate") in result.stdout and "fixture-secret" not in result.stdout+result.stderr
     with factory() as db:
         assert db.get(InboundCall, orphan["id"]).status == ("failed" if apply else "ringing")
+
+
+def test_cold_start_uses_tenant_profile_and_reconnects_without_originate(
+    factory, tenants, provider_config, monkeypatch,
+):
+    from cryptography.fernet import Fernet
+
+    from ats.config import settings
+    from ats.connections import save_provider_config
+    from ats.workers import Worker
+
+    monkeypatch.delenv("ATS_AMI_SECRET")
+    monkeypatch.setenv("ATS_CONNECTION_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    settings.cache_clear()
+    with factory.begin() as db:
+        save_provider_config(db, tenants[0], {"ami": {
+            "secret": "fixture-secret", "inbound_enabled": True, "inbound_contexts": "custom-in",
+        }})
+    worker = Worker(factory)
+    assert not settings().ami_secret.get_secret_value()
+    driver = worker.maintain_ami()
+    assert driver.channels() == []
+    first = driver.sock
+    assert worker.maintain_ami() is driver and driver.sock is first
+    worker.ami_event({"Event": "Newchannel", "Context": "custom-in", "Uniqueid": "a.1",
+                      "CallerIDNum": "89990000101"})
+    driver.close()
+    assert worker.maintain_ami() is driver and driver.sock is not first
+    assert driver.channels() == []
+    worker.ami_event({"Event": "Hangup", "Uniqueid": "a.1"})
+    with factory() as db:
+        assert db.scalars(select(InboundCall)).one().status == "failed"
+    assert len(worker.drivers) == 1 and not provider_config.originates
+    worker.close()
+
+
+def test_no_ami_login_from_another_tenant(factory, tenants, provider_config, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from ats.config import settings
+    from ats.connections import save_provider_config
+    from ats.workers import Worker
+
+    monkeypatch.delenv("ATS_AMI_SECRET")
+    monkeypatch.setenv("ATS_CONNECTION_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    settings.cache_clear()
+    with factory.begin() as db:
+        save_provider_config(db, tenants[1], {"ami": {"secret": "fixture-secret"}})
+    worker = Worker(factory)
+    assert worker.maintain_ami() is None
+    assert not worker.drivers
+
+
+def test_released_offer_finalizes_on_root_hangup_only(factory, orphan, provider_config):
+    from ats.workers import Worker
+
+    worker = Worker(factory)
+    with factory.begin() as db:
+        db.get(InboundCallback, orphan["id"]).released_at = now()
+    worker.ami_event({"Event": "Hangup", "Uniqueid": "child", "Linkedid": "fixture.inbound"})
+    with factory() as db:
+        assert db.get(InboundCall, orphan["id"]).status == "ringing"
+    for _ in range(2):
+        worker.ami_event({"Event": "Hangup", "Uniqueid": "fixture.inbound"})
+    with factory() as db:
+        assert db.get(InboundCall, orphan["id"]).status == "failed"
+        assert db.get(Operator, orphan["operator"]).status == "busy"
+        assert db.scalar(select(func.count()).select_from(Outbox)) == 1
+
+
+def test_fallback_answer_in_a_different_context_is_preserved(factory, orphan, provider_config):
+    from ats.workers import Worker
+
+    worker = Worker(factory)
+    with factory.begin() as db:
+        db.get(InboundCallback, orphan["id"]).released_at = now()
+    worker.ami_event({"Event": "Newstate", "Uniqueid": "fixture.inbound", "ChannelStateDesc": "Up",
+                      "Context": "fallback-queue"})
+    worker.ami_event({"Event": "Hangup", "Uniqueid": "fixture.inbound"})
+    with factory() as db:
+        assert db.get(InboundCall, orphan["id"]).status == "completed"
+        assert not db.get(InboundCallback, orphan["id"]).answered_at
+
+
+def test_idle_samples_never_carry_over_live_incomplete_or_reconnected_pbx(
+    factory, orphan, provider_config, monkeypatch,
+):
+    from ats.config import settings
+    from ats.workers import Worker
+
+    monkeypatch.setenv("ATS_INBOUND_ENABLED", "true")
+    settings.cache_clear()
+    worker = Worker(factory)
+    driver = worker.maintain_ami()
+    with factory.begin() as db:
+        db.get(InboundCallback, orphan["id"]).released_at = now() - timedelta(minutes=2)
+    def tick():
+        worker._inbound_next = 0
+        worker.check_inbound(driver)
+        worker._inbound_thread.join(3)
+        assert not worker._inbound_thread.is_alive()
+        with factory() as db:
+            return db.get(InboundCall, orphan["id"]).status
+    assert tick() == "ringing"
+    provider_config.channels["PJSIP/other"] = {"UNIQUEID": "other"}
+    assert tick() == "ringing"
+    provider_config.channels.clear()
+    assert tick() == "ringing"
+    provider_config.list_items_override = 1
+    assert tick() == "ringing"
+    provider_config.list_items_override = None
+    assert tick() == "ringing"
+    driver.close()
+    worker.maintain_ami()
+    assert tick() == "ringing"
+    assert tick() == "failed"
+    assert tick() == "failed"
+    assert not provider_config.hangups and not provider_config.originates
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(Outbox)) == 1
+        assert db.scalar(select(func.count()).select_from(Audit).where(Audit.action == "inbound.channels_reconciled")) == 1
+    worker.close()
+
+
+@pytest.mark.parametrize("evidence", ["answer", "fresh", "duration", "live_offer", "wrong_tenant", "different_route"])
+def test_periodic_sweep_protects_calls(factory, tenants, orphan, evidence):
+    from ats.inbound_reconciliation import sweep
+
+    tenant = orphan["tenant"]
+    with factory.begin() as db:
+        call = db.get(InboundCall, orphan["id"])
+        route = db.get(InboundCallback, call.id)
+        route.expires_at = now() - timedelta(minutes=1)
+        if evidence == "answer":
+            route.answered_at = now() - timedelta(minutes=2)
+        elif evidence == "fresh":
+            call.updated_at = now()
+        elif evidence == "duration":
+            call.duration_seconds = 8
+        elif evidence == "live_offer":
+            route.expires_at = now() + timedelta(seconds=5)
+        elif evidence == "wrong_tenant":
+            tenant = tenants[1]
+        elif evidence == "different_route":
+            call.route = "other"
+    assert sweep(factory, tenant, Driver(), {}) == ({}, 0)
+
+
+def test_periodic_sweep_discards_concurrent_answer(factory, orphan):
+    from ats.inbound_reconciliation import sweep
+
+    with factory.begin() as db:
+        db.get(InboundCallback, orphan["id"]).expires_at = now() - timedelta(minutes=1)
+    pending, count = sweep(factory, orphan["tenant"], Driver(), {})
+    assert orphan["id"] in pending and not count
+    def answer():
+        with factory.begin() as db:
+            db.get(InboundCall, orphan["id"]).status = "answered"
+    assert sweep(factory, orphan["tenant"], Driver(before=answer), pending) == ({}, 0)
+    with factory() as db:
+        assert db.get(InboundCall, orphan["id"]).status == "answered"
+        assert db.scalar(select(func.count()).select_from(Outbox)) == 0

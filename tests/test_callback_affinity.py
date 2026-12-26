@@ -217,3 +217,27 @@ def test_context_migration_restores_existing_unambiguous_outbound_and_incoming_c
         assert context["entity_id"] == 62614597
         assert db.get(InboundCall, UUID(offer["id"])).crm_context == context
         assert db.get(WidgetCall, UUID(call["call_id"])).crm_context["entity_id"] == 62614597
+
+
+@pytest.mark.parametrize("seconds,expected", [(None, "failed"), (0, "completed"), (23, "completed")])
+def test_preferred_offer_release_then_fallback_hangup(factory, callback, agi, seconds, expected):
+    with factory.begin() as db:
+        seed(db, callback, "standard", now())
+        db.get(Operator, callback["operator_id"]).connection_method = "sip"
+    offer = lookup(agi)
+    url = f"/release/{offer['id']}"
+    assert agi.post(url).status_code == 200
+    with factory.begin() as db:
+        assert db.get(InboundCall, UUID(offer["id"])).status == "ringing"
+        # Another call has acquired the operator since fallback.
+        db.get(Operator, callback["operator_id"]).status = "busy"
+    params = {"hangup": "true"}
+    if seconds is not None:
+        params["fallback_seconds"] = seconds
+    assert agi.post(url, params=params).status_code == 200
+    assert agi.post(url, params={"hangup": "true"}).status_code == 200
+    with factory() as db:
+        call = db.get(InboundCall, UUID(offer["id"]))
+        assert call.status == expected and call.duration_seconds == (seconds or 0)
+        assert db.get(Operator, callback["operator_id"]).status == "busy"
+        assert db.scalars(select(Outbox).where(Outbox.dedupe_key == f"crm-inbound:{call.id}")).one()

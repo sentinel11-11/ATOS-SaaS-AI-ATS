@@ -37,7 +37,6 @@ from ats.models import (
     CampaignItem,
     Contact,
     InboundCall,
-    InboundCallback,
     Inbox,
     Operator,
     Outbox,
@@ -115,6 +114,11 @@ class Worker:
         self.injected_crm = crm is not None
         self.crm_drivers = {}
         self._retention_next = 0
+        self._ami_config = None
+        self._ami_refresh_at = 0
+        self._inbound_next = 0
+        self._inbound_thread = None
+        self._inbound_sample = None
 
     def retention(self):
         if time.monotonic() < self._retention_next:
@@ -123,6 +127,62 @@ class Worker:
         from ats.retention import run_due
 
         run_due(self.factory)
+
+    def maintain_ami(self):
+        """Subscribe on cold start with the same tenant profile used by outbound calls."""
+        from ats.connections import settings_for_tenant
+
+        tenant_id = settings().telephony_tenant_id
+        if not tenant_id:
+            return None
+        if not self._ami_config or time.monotonic() >= self._ami_refresh_at:
+            with self.factory() as db:
+                self._ami_config = settings_for_tenant(db, tenant_id)
+            self._ami_refresh_at = time.monotonic() + 15
+        config = self._ami_config
+        if not (config.live_calls_enabled or config.inbound_enabled) or not config.ami_secret.get_secret_value():
+            stale = self.drivers.pop(("multicom_ami", str(tenant_id)), None)
+            if stale:
+                stale.close()
+            return None
+        driver = self.driver("multicom_ami", tenant_id, config)
+        connected = driver.sock is not None
+        driver.connect()
+        if not connected:
+            log.info("ami_listener_connected inbound=%s", config.inbound_enabled)
+        return driver
+
+    def _sample_inbound(self, tenant_id, driver):
+        from ats.inbound_reconciliation import sweep
+
+        sample, self._inbound_sample = self._inbound_sample, None
+        connection = driver.sock
+        if connection is None:
+            return
+        previous = sample[2] if sample and sample[0] == tenant_id and sample[1] is connection else {}
+        try:
+            pending, count = sweep(self.factory, tenant_id, driver, previous, connection=connection)
+            if pending and driver.sock is connection:
+                self._inbound_sample = tenant_id, connection, pending
+            if count:
+                log.info("inbound_ringing_reconciled count=%d", count)
+        except Exception as exc:
+            # Drop evidence on any failure. No credentials, phone numbers or SQL.
+            log.warning("inbound_reconciliation_deferred type=%s", type(exc).__name__)
+
+    def check_inbound(self, driver):
+        if not driver or not self._ami_config.inbound_enabled or time.monotonic() < self._inbound_next:
+            return
+        if self._inbound_thread and self._inbound_thread.is_alive():
+            return
+        self._inbound_next = time.monotonic() + 15
+        # The AMI reader handles replies. Never block it or the dial queue on
+        # CoreShowChannels, and never create another AMI login for this check.
+        self._inbound_thread = threading.Thread(
+            target=self._sample_inbound, args=(self._ami_config.telephony_tenant_id, driver),
+            name="inbound-check", daemon=True,
+        )
+        self._inbound_thread.start()
 
     def ami_event(self, frame):
         # A failed event transaction must not kill AMI's response reader. Retry
@@ -143,66 +203,17 @@ class Worker:
                 return
 
     def _persist_ami_event(self, frame):
-        config = settings()
+        config = self._ami_config or settings()
         from ats.amd import handle_frame as handle_amd
         from ats.callbacks import handle_frame
+        from ats.inbound import handle_inbound_frame
 
         if handle_amd(self.factory, config.telephony_tenant_id, frame):
             return
         if handle_frame(self.factory, config.telephony_tenant_id, frame):
             return
-        if config.inbound_enabled and config.telephony_tenant_id:
-            from ats.inbound import ingest_inbound
-
-            kind, state = frame.get("Event"), None
-            uniqueid, linkedid = frame.get("Uniqueid"), frame.get("Linkedid")
-            # A Dial leg can inherit an endpoint's inbound context without
-            # being an inbound call. Multicom CLI aliases are outbound-only.
-            if (
-                uniqueid
-                and (not linkedid or linkedid == uniqueid)
-                and not frame.get("Channel", "").startswith("PJSIP/mcm-cli-")
-                and frame.get("Context") in {s.strip() for s in config.inbound_contexts.split(",")}
-            ):
-                state = (
-                    "ringing"
-                    if kind == "Newchannel"
-                    else "answered"
-                    if kind == "Newstate" and frame.get("ChannelStateDesc") == "Up"
-                    else None
-                )
-            if kind == "Hangup":
-                # Only match a previously observed inbound leg; never capture arbitrary channels.
-                with self.factory() as db:
-                    existing = db.scalar(
-                        select(InboundCall).where(
-                            InboundCall.tenant_id == config.telephony_tenant_id,
-                            InboundCall.route == "multicom_ami",
-                            InboundCall.external_id == uniqueid,
-                        )
-                    )
-                    if existing:
-                        state = "completed" if existing.status == "answered" else "failed"
-            if state and uniqueid:
-                with self.factory.begin() as db:
-                    if kind == "Hangup":
-                        from ats.inbound_callback import release_route
-
-                        db.scalar(select(Tenant).where(Tenant.id == config.telephony_tenant_id).with_for_update())
-                        route = db.get(InboundCallback, existing.id)
-                        if route and not route.released_at:
-                            release_route(db, route, hangup=True)
-                            return
-                    ingest_inbound(
-                        db,
-                        config.telephony_tenant_id,
-                        "multicom_ami",
-                        uniqueid,
-                        frame.get("CallerIDNum", ""),
-                        frame.get("Exten", ""),
-                        state,
-                    )
-                return
+        if handle_inbound_frame(self.factory, config, frame):
+            return
         if frame.get("Event") == "OriginateResponse" and frame.get("ActionID"):
             try:
                 with self.factory.begin() as db:
@@ -330,14 +341,17 @@ class Worker:
         # operators' dry-run adapters while production instances remain tenant keyed.
         if key not in self.drivers and route in self.drivers:
             return self.drivers[route]
+        if route == "multicom_ami" and config and self._ami_config and tenant_id == self._ami_config.telephony_tenant_id:
+            # A dispatch can pick up rotated credentials before the next refresh.
+            self._ami_config = config
         if key not in self.drivers:
             config = config or settings()
             if route == "multicom_ami":
                 self.drivers[key] = AMI(config, self.ami_event)
             elif route == "megafon_vats":
                 self.drivers[key] = Megafon(config)
-        elif route == "multicom_ami" and hasattr(self.drivers[key], "update_config"):
-            self.drivers[key].update_config(config or settings())
+        elif route == "multicom_ami" and config and hasattr(self.drivers[key], "update_config"):
+            self.drivers[key].update_config(config)
         return self.drivers[key]
 
     def schedule(self):
@@ -1205,12 +1219,9 @@ def main():
                     worker.watchdog()
                     worker.retention()
                 elif args.role == "telephony":
-                    # Keep AMI subscribed across reconnects and process restarts.
-                    if (
-                        settings().live_calls_enabled or settings().inbound_enabled
-                    ) and settings().ami_secret.get_secret_value():
-                        worker.driver("multicom_ami").connect()
+                    driver = worker.maintain_ami()
                     worker.telephony()
+                    worker.check_inbound(driver)
                 elif args.role == "crm":
                     worker.crm_job()
                     worker.crm_sync_job()

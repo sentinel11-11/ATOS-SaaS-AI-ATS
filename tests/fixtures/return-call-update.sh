@@ -46,6 +46,7 @@ ln -s /input/tests/fixtures/return-call-v1.conf "$target"
 if bash "$installer" --update; then exit 1; fi
 rm "$target"
 cp /input/tests/fixtures/return-call-v1.conf "$target"
+cp /input/tests/fixtures/return-call-agi-v1.py /tmp/agi/ats_return_call.py
 printf 'trunk sentinel\n' >/etc/asterisk/pjsip-ats-customer.conf
 bash "$installer" --update
 cmp "$target" /input/deploy/asterisk/extensions-ats-beta-return-call.conf
@@ -55,4 +56,11 @@ grep -Fxq 'dialplan reload' /tmp/events
 if grep -Fq 'restart asterisk' /tmp/events; then exit 1; fi
 grep -Fxq 'trunk sentinel' /etc/asterisk/pjsip-ats-customer.conf
 bash "$installer" --update
+cp /input/tests/fixtures/return-call-v2.conf "$target"
+bash "$installer" --update
+cmp "$target" /input/deploy/asterisk/extensions-ats-beta-return-call.conf
+cmp /tmp/agi/ats_return_call.py /input/deploy/asterisk/agi/ats_return_call.py
+printf '# customer modification\n' >> /tmp/agi/ats_return_call.py
+if bash "$installer" --update; then exit 1; fi
+grep -Fxq '# customer modification' /tmp/agi/ats_return_call.py
 printf 'Managed return-call upgrade, backup, live-call guard and private config preservation passed\n'

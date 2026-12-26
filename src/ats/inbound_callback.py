@@ -155,29 +155,39 @@ def answer_route(db, route, config):
     return True
 
 
-def release_route(db, route, *, hangup=False):
-    if route.released_at:
+def release_route(db, route, *, hangup=False, fallback_seconds=None):
+    """Release the preferred operator once. The caller can outlive that offer."""
+    if not route.released_at:
+        route.released_at = now()
+        operator = db.scalar(select(Operator).where(
+            Operator.tenant_id == route.tenant_id, Operator.id == route.operator_id,
+        ).with_for_update().execution_options(populate_existing=True))
+        if operator and operator.status == "busy" and not is_operator_reserved(db, operator) and not db.scalar(
+            select(QueueEntry.id).where(
+                QueueEntry.tenant_id == route.tenant_id, QueueEntry.operator_id == operator.id,
+                QueueEntry.status == "accepted",
+            ).limit(1)
+        ):
+            operator.status = "free"
+    elif not hangup:
         return
-    timestamp = now()
-    route.released_at = timestamp
-    operator = db.scalar(select(Operator).where(
-        Operator.tenant_id == route.tenant_id, Operator.id == route.operator_id,
-    ).with_for_update().execution_options(populate_existing=True))
-    if operator and operator.status == "busy" and not is_operator_reserved(db, operator) and not db.scalar(
-        select(QueueEntry.id).where(
-            QueueEntry.tenant_id == route.tenant_id, QueueEntry.operator_id == operator.id,
-            QueueEntry.status == "accepted",
-        ).limit(1)
-    ):
-        operator.status = "free"
-    if route.answered_at or hangup:
-        inbound = db.get(InboundCall, route.inbound_id)
-        duration = int((timestamp - route.answered_at).total_seconds()) if route.answered_at else 0
-        completed = route.answered_at or inbound.status == "answered"
-        ingest_inbound(
-            db, inbound.tenant_id, inbound.route, inbound.external_id, inbound.phone, inbound.destination,
-            "completed" if completed else "failed", duration,
-        )
+    # A late root Hangup after fallback must still finalize the inbound record.
+    # The operator may already be on another call; do not touch them a second time.
+    if not route.answered_at and not hangup:
+        return
+    inbound = db.get(InboundCall, route.inbound_id)
+    if inbound.status in {"completed", "failed"}:
+        return
+    if route.answered_at:
+        duration = int((route.released_at - route.answered_at).total_seconds())
+    else:
+        duration = fallback_seconds if fallback_seconds is not None else inbound.duration_seconds
+    completed = (route.answered_at is not None or inbound.status in {"answered", "connected"}
+                 or fallback_seconds is not None or duration > 0)
+    ingest_inbound(
+        db, inbound.tenant_id, inbound.route, inbound.external_id, inbound.phone, inbound.destination,
+        "completed" if completed else "failed", duration,
+    )
 
 
 def expire_routes(db, tenant_id):
